@@ -14,6 +14,8 @@ from guard_core.handlers.ipban_handler import ip_ban_manager_for
 from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.models import SecurityConfig
 
+from tests.redis_isolation import REDIS_PREFIX
+
 SIMPLE_APP_MAIN = (
     Path(__file__).resolve().parents[1] / "examples" / "simple_app" / "main.py"
 )
@@ -48,6 +50,11 @@ def _advanced_app(advanced_app_main: Any) -> tuple[FastAPI, SecurityConfig]:
 def example(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[FastAPI, SecurityConfig]:
+    # The example apps read these from the environment at import: the tests name them
+    # instead of relying on the shell that runs them (a missing token ends the
+    # advanced app's import with exit 3, and the default prefix is never reset).
+    monkeypatch.setenv("IPINFO_TOKEN", "test_token")
+    monkeypatch.setenv("REDIS_PREFIX", REDIS_PREFIX)
     builders: dict[str, Callable[[], tuple[FastAPI, SecurityConfig]]] = {
         "simple_app": lambda: _simple_app(monkeypatch),
         "advanced_app": lambda: _advanced_app(
@@ -219,7 +226,10 @@ def test_stats_count_the_process_windows_when_redis_is_off(
 ) -> None:
     app, config = example
     monkeypatch.setattr(config, "enable_redis", False)
-    RateLimitManager(config).request_timestamps[WINDOWED_IP].append(time.time())
+    # The engine keeps one manager per config in a weak table: holding this one is
+    # what makes the route read the same window.
+    windows = RateLimitManager(config)
+    windows.request_timestamps[WINDOWED_IP].append(time.time())
 
     stats = TestClient(app, client=LOCAL).get("/admin/stats").json()
 
