@@ -44,14 +44,13 @@ from guard_core.protocols.request_protocol import GuardRequest
 from guard_core.protocols.response_protocol import GuardResponse
 from guard_core.utils import UNKNOWN_CLIENT_IDENTITY, extract_client_ip, log_activity
 from starlette import status
-from starlette.datastructures import State
 from starlette.exceptions import WebSocketException
 from starlette.routing import get_route_path
 from starlette.websockets import WebSocket
 
 from guard._decorator_adoption import resolve_app_state_decorator
 from guard._middleware_state import get_state
-from guard.adapters import _join_repeated_header_lines, asgi_scope_as_dict
+from guard.adapters import GuardState, _join_repeated_header_lines, asgi_scope_as_dict
 from guard.lifespan import (
     _find_security_config,
     _find_security_middleware,
@@ -188,8 +187,8 @@ class _WebSocketGuardRequest:
         return b""
 
     @property
-    def state(self) -> State:
-        return self._websocket.state
+    def state(self) -> GuardState:
+        return GuardState(self._websocket)
 
     @property
     def scope(self) -> dict[str, object]:
@@ -499,7 +498,7 @@ def _resolve_handshake_route(
     middleware.engine = (
         None if scope_app is None else _find_security_middleware(scope_app)
     )
-    state = websocket.state
+    state = guard_request.state
     decorator = None if scope_app is None else resolve_app_state_decorator(scope_app)
     if decorator is not None:
         state.guard_decorator = decorator
@@ -550,7 +549,7 @@ async def _run_websocket_checks(
 ) -> None:
     guard_request: GuardRequest = _WebSocketGuardRequest(websocket)
     client_ip = await extract_client_ip(guard_request, config)
-    websocket.state.client_ip = client_ip
+    guard_request.state.client_ip = client_ip
     route_config = _resolve_handshake_route(websocket, guard_request, config, app)
 
     if client_ip == UNKNOWN_CLIENT_IDENTITY and config.fail_secure:
@@ -581,7 +580,7 @@ async def _run_websocket_checks(
     is_whitelisted = (
         admitted and client_ip != UNKNOWN_CLIENT_IDENTITY and whitelist_skips_checks
     )
-    websocket.state.is_whitelisted = is_whitelisted
+    guard_request.state.is_whitelisted = is_whitelisted
 
     await _run_applicable_checks(
         guard_request, config, route_config, _CHECKS_AFTER_IP_RULES
