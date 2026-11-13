@@ -6,6 +6,8 @@ ___
 Unreleased
 ----------
 
+- **Fixed (docs)** - **The changelog and the release notes hold the same text, and a test keeps them so.** `docs/release-notes.md` carried the v8.0.1 section as its own while the changelog ran it into v8.0.2, one unreleased entry (the startup report of a `detection_exclusion(path_params=...)` name its route lacks) was missing from the release notes, and four older sections (v7.3.0, v7.1.0, v4.0.2 and v3.0.0) were worded differently in the two files. The sections now match, taking the changelog's wording, and `tests/test_release_notes_parity.py` fails when a version section differs or when a released section is marked unreleased. Ten release dates (v8.0.1, v7.7.0, v7.5.0, v6.0.0, v5.1.1, v4.4.0, v4.2.1, v3.0.2, v2.1.3 and v2.1.2) were the day before the release or earlier and now carry the day of the GitHub release.
+
 - **Fixed** - **The websocket handshake applies the endpoint's own IP and rate limit rules (release note, behavior change).** A decorator on a `@app.websocket` endpoint was silently skipped for the ban, IP-list and rate-limit steps: `require_ip(whitelist=...)` and `require_ip(blacklist=...)` did not refuse or admit anyone, `block_countries` and `allow_countries` did not apply, `bypass(["ip"])` and `bypass(["rate_limit"])` did not bypass, and `rate_limit(...)` and `geo_rate_limit(...)` did not limit. An endpoint that declares IP rules now gets guard-core's `IpSecurityCheck`, the check the HTTP pipeline runs, so its lists and country rules apply with the global ones, and a banned client is still closed as banned whatever the endpoint declares. An endpoint that declares its own rate limit now gets `RateLimitCheck`, which counts the route's tier and the global one in the HTTP pipeline's buckets, where an endpoint without one keeps the isolated handshake bucket. `bypass(["rate_limit"])` skips the handshake limit. The user agent override of an endpoint already applied.
 
 - **Fixed** - **A `client_ip` another middleware set on `request.state` no longer replaces the address the guard resolves (release note, behavior change).** The engine read `request.state.client_ip` first and trusted it, and Starlette's `request.state` is shared with every middleware, so a middleware in front of the guard that set `client_ip` (to a proxy-resolved address, or to anything) made the guard skip its own forwarded-header resolution and judge that address, for HTTP and for the WebSocket handshake. The engine now reads an object the guard owns: it holds only what the engine and the adapter set during the request, and each value is also set on `request.state`, so `request.state.client_ip` and the other documented attributes read as before. A value another middleware set under one of those names is never read as the guard's own, and the guard's own value replaces it on `request.state`.
@@ -195,7 +197,9 @@ Community fixes and exempt_ips lockstep: trailing-slash route config, block resp
 - **Tests** - New live-smoke scenario `tests/live_smoke/scenarios/exempt_ips.py` (#145) covering the guard-core `exempt_ips` skip-list end to end through the live stack: an exempt IP exceeding `rate_limit` keeps getting 200 across the crossing while no rate-limit bucket is written for it at all (`smoke:rate_limit:rate:<ip>` stays absent in Redis, pinning that the exempt skip sits ahead of the limiter), a penetration-detection payload from the exempt IP still gets 400 (exemption is not immunity), the identical sequence without `exempt_ips` throttles at the crossing with 429 and leaves exactly the bucket the exempt run never wrote, and an IP that is both exempt and blacklisted gets 403 (blacklist beats exemption). The scenario merged red against PyPI guard-core (< 4.1.0) by design, the documented lockstep hold; with this release it runs green against the published 4.1.0 engine in CI.
 - **Compatibility** - The `guard-core` floor rises from `>=4.0.0` to `>=4.1.0` and this release tracks the guard-core 4.1.0 engine (the exempt_ips skip-list, the recon leading-separator gate, the raw-view recon scan, the cross-engine interop harness). Both fixed behaviors are adapter-side; no guard-core API fastapi-guard uses changed shape.
 
-v8.0.1 (2026-09-23)
+___
+
+v8.0.1 (2026-09-24)
 -------------------
 
 CI hardening, live smoke suite, agent docs; guard-core 4.0.4 tracking (v8.0.1)
@@ -270,7 +274,7 @@ Lockstep release tracking guard-core 3.14.0: missing-client rejection, forwarded
 
 ___
 
-v7.7.0 (2026-08-24)
+v7.7.0 (2026-08-25)
 -------------------
 
 Lockstep release tracking guard-core 3.13.0: detection hardening and the breaking auth-verifier requirement (v7.7.0)
@@ -313,7 +317,7 @@ Advanced example now initializes at startup, a lint gate that could not fail, an
 
 ___
 
-v7.5.0 (2026-08-05)
+v7.5.0 (2026-08-09)
 -------------------
 
 Pipeline composition support and quality-gate repairs (v7.5.0)
@@ -463,7 +467,7 @@ Fail-secure by default (upstream), agent-stats surface, version reporting (v7.0.
 
 ___
 
-v6.0.0 (2026-04-26)
+v6.0.0 (2026-04-27)
 --------------------
 
 CORS routed through SecurityMiddleware via guard_core.cors_handler (v6.0.0)
@@ -492,7 +496,7 @@ guard-core 2.0.0 adoption (v5.2.0)
 
 ___
 
-v5.1.1 (2026-04-24)
+v5.1.1 (2026-04-25)
 -------------------
 
 Integration fixes for OTel + enrichment pipeline (v5.1.1)
@@ -544,7 +548,7 @@ Bug Fixes (v4.4.1)
 
 ___
 
-v4.4.0 (2026-03-14)
+v4.4.0 (2026-03-15)
 -------------------
 
 New Features (v4.4.0)
@@ -607,7 +611,7 @@ Support/Compatibility (v4.2.2)
 
 ___
 
-v4.2.1 (2025-11-05)
+v4.2.1 (2025-11-16)
 -------------------
 
 Bug Fixes (v4.2.1)
@@ -789,7 +793,7 @@ Improvements (v4.0.2)
 
 ___
 
-v3.0.2 (2025-07-22)
+v3.0.2 (2025-07-23)
 -------------------
 
 Security Fixes (v3.0.2)
@@ -839,7 +843,7 @@ New Features (v3.0.0)
 
 ___
 
-v2.1.3 (2025-06-18)
+v2.1.3 (2025-06-20)
 -------------------
 
 Bug Fixes (v2.1.3)
@@ -849,7 +853,7 @@ Bug Fixes (v2.1.3)
 
 ___
 
-v2.1.2 (2025-05-26)
+v2.1.2 (2025-05-27)
 -------------------
 
 Improvements (v2.1.2)
