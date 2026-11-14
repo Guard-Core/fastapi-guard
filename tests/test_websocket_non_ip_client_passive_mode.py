@@ -44,7 +44,9 @@ def test_a_non_ip_client_is_closed_1008_outside_passive_mode() -> None:
                 pass
 
     assert (closed.value.code, closed.value.reason) == (1008, "IP not allowed")
-    assert blocked == []
+    assert [(p["check_name"], p["passive_mode"]) for p in blocked] == [
+        ("ip_security", False)
+    ]
 
 
 def test_a_non_ip_client_in_passive_mode_is_admitted_and_logged() -> None:

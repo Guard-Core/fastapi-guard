@@ -1,11 +1,9 @@
-import ipaddress
 import logging
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from functools import cached_property
 from typing import NamedTuple
 
-from guard_core import check_rate_limit_by_ip, is_ip_allowed
 from guard_core.adapter_support import register_per_app_record
 from guard_core.core.checks.base import SecurityCheck
 from guard_core.core.checks.implementations.authentication import AuthenticationCheck
@@ -20,7 +18,7 @@ from guard_core.core.checks.implementations.https_enforcement import (
     HttpsEnforcementCheck,
 )
 from guard_core.core.checks.implementations.ip_security import IpSecurityCheck
-from guard_core.core.checks.implementations.rate_limit import RateLimitCheck
+from guard_core.core.checks.implementations.rate_limit import RateLimitCheck, TierPlan
 from guard_core.core.checks.implementations.referrer import ReferrerCheck
 from guard_core.core.checks.implementations.request_logging import RequestLoggingCheck
 from guard_core.core.checks.implementations.required_headers import (
@@ -37,12 +35,10 @@ from guard_core.core.routing import RouteConfigResolver, RoutingContext
 from guard_core.core.validation import RequestValidator, ValidationContext
 from guard_core.decorators.base import BaseSecurityDecorator, RouteConfig
 from guard_core.exceptions import GuardRedisError
-from guard_core.handlers.ipban_handler import ip_ban_manager_for
 from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.handlers.redis_handler import RedisManager
 from guard_core.models import SecurityConfig
 from guard_core.protocols import AgentHandlerProtocol, GuardResponseFactory
-from guard_core.protocols.geo_ip_protocol import GeoIPHandler
 from guard_core.protocols.request_protocol import GuardRequest
 from guard_core.protocols.response_protocol import GuardResponse
 from guard_core.utils import UNKNOWN_CLIENT_IDENTITY, extract_client_ip, log_activity
@@ -231,6 +227,7 @@ class _WebSocketDetectionMiddleware:
             _WebSocketResponseFactory()
         )
         self.engine: SecurityMiddleware | None = None
+        self.handshake_pipelines: dict[type[SecurityCheck], SecurityCheckPipeline] = {}
         self.guard_decorator: BaseSecurityDecorator | None = None
         self.geo_ip_handler = config.geo_ip_handler
         self.event_bus = SecurityEventBus(
@@ -338,47 +335,34 @@ async def _run_penetration_detection(
         )
 
 
-async def _guarded_redis_call(
-    awaitable: Awaitable[bool],
-    config: SecurityConfig,
-    check_name: str,
-    default: bool,
-) -> bool:
-    try:
-        return await awaitable
-    except GuardRedisError as exc:
-        if config.redis_fail_open:
-            logger.warning(
-                "Skipping %s: Redis unavailable, failing open (redis_fail_open=True)",
-                check_name,
-            )
-            return default
-        logger.error("Error in %s: %s", check_name, exc, exc_info=True)
-        if config.passive_mode:
-            logger.warning(
-                "Skipping %s: Redis unavailable, admitting the handshake "
-                "(passive_mode=True)",
-                check_name,
-            )
-            return default
-        if config.fail_secure:
-            logger.warning(
-                "Blocking websocket handshake due to %s error in fail-secure mode",
-                check_name,
-            )
-            raise WebSocketException(
-                code=WS_CLOSE_SECURITY_CHECK_FAILED.code,
-                reason=WS_CLOSE_SECURITY_CHECK_FAILED.reason,
-            ) from exc
-        return default
-
-
 def _close_for_check_response(
     response: GuardResponse, denial: WebSocketCloseReason
 ) -> WebSocketCloseReason:
-    if response.status_code == _DETECTION_CHECK_FAILED_STATUS_CODE:
+    # Emergency mode answers 503 as its own refusal; any other 503 is a Redis outage
+    # under fail_secure, and a 500 is a check that failed.
+    check_failed = response.status_code == _DETECTION_CHECK_FAILED_STATUS_CODE or (
+        response.status_code == _REDIS_OUTAGE_STATUS_CODE
+        and denial is not WS_CLOSE_EMERGENCY_MODE
+    )
+    if check_failed:
         return WS_CLOSE_SECURITY_CHECK_FAILED
     return denial
+
+
+def _handshake_pipeline_of(
+    middleware: _WebSocketDetectionMiddleware,
+    config: SecurityConfig,
+    check_class: type[SecurityCheck],
+) -> SecurityCheckPipeline:
+    """One pipeline per check class, built on the first handshake and reused, as the
+    HTTP middleware reuses its own; rebuilt when the muted check logs change."""
+    pipeline = middleware.handshake_pipelines.get(check_class)
+    if pipeline is None or pipeline.muted_check_logs != config.muted_check_logs:
+        pipeline = SecurityCheckPipeline(
+            [check_class(middleware)], config.muted_check_logs
+        )
+        middleware.handshake_pipelines[check_class] = pipeline
+    return pipeline
 
 
 async def _run_handshake_check(
@@ -388,10 +372,7 @@ async def _run_handshake_check(
     denial: WebSocketCloseReason,
 ) -> None:
     middleware = _get_ws_detection_middleware(config)
-    pipeline = SecurityCheckPipeline(
-        [check_class(middleware)],
-        config.muted_check_logs,
-    )
+    pipeline = _handshake_pipeline_of(middleware, config, check_class)
     response = await pipeline.execute(guard_request)
     if response is not None:
         close = _close_for_check_response(response, denial)
@@ -423,76 +404,27 @@ async def _deny_handshake(
     )
 
 
-async def _check_ban(
-    guard_request: GuardRequest, config: SecurityConfig, client_ip: str
-) -> None:
-    is_banned = await _guarded_redis_call(
-        ip_ban_manager_for(config).is_ip_banned(client_ip),
-        config,
-        "ip_ban_manager.is_ip_banned",
-        default=False,
-    )
-    if is_banned:
-        await _deny_handshake(
-            guard_request,
-            config,
-            WS_CLOSE_IP_BANNED,
-            "ip_security",
-            f"Banned IP attempted access: {client_ip}",
-        )
+class _HandshakeIpSecurityCheck(IpSecurityCheck):
+    """The engine's IP check, noting a refusal that is a ban so the handshake closes
+    as banned without a second read of the ban store."""
+
+    async def banned_response(
+        self, request: GuardRequest, client_ip: str
+    ) -> GuardResponse | None:
+        request.state.guard_handshake_banned = True
+        return await super().banned_response(request, client_ip)
 
 
-async def _check_ip_allowed(
-    guard_request: GuardRequest, config: SecurityConfig, client_ip: str
-) -> bool:
-    geo_ip_handler = config.geo_ip_handler
-    if not isinstance(geo_ip_handler, GeoIPHandler):
-        geo_ip_handler = None
-    allowed = await is_ip_allowed(client_ip, config, geo_ip_handler)
-    if not allowed:
-        await _deny_handshake(
-            guard_request,
-            config,
-            WS_CLOSE_IP_NOT_ALLOWED,
-            "ip_security",
-            f"IP not allowed: {client_ip}",
-        )
-    return allowed
-
-
-def _route_declares_ip_rules(
-    config: SecurityConfig, route_config: RouteConfig | None
-) -> bool:
-    if route_config is None:
-        return False
-    resolver = _get_ws_detection_middleware(config).route_resolver
-    return bool(
-        route_config.ip_whitelist
-        or route_config.ip_blacklist
-        or route_config.blocked_countries
-        or route_config.whitelist_countries
-        or resolver.should_bypass_check("ip", route_config)
-    )
-
-
-async def _check_route_ip_rules(
-    guard_request: GuardRequest, config: SecurityConfig, client_ip: str
-) -> None:
+async def _check_ip_rules(guard_request: GuardRequest, config: SecurityConfig) -> None:
     """The ban, the global IP lists and the endpoint's own rules (require_ip, a
     country rule, a bypass of the ip check), decided by the engine's IP check as on
     HTTP. A refusal of a banned client closes as banned, any other as not allowed."""
     try:
         await _run_handshake_check(
-            guard_request, config, IpSecurityCheck, WS_CLOSE_IP_NOT_ALLOWED
+            guard_request, config, _HandshakeIpSecurityCheck, WS_CLOSE_IP_NOT_ALLOWED
         )
     except WebSocketException as refused:
-        banned = await _guarded_redis_call(
-            ip_ban_manager_for(config).is_ip_banned(client_ip),
-            config,
-            "ip_ban_manager.is_ip_banned",
-            default=False,
-        )
-        if banned:
+        if getattr(guard_request.state, "guard_handshake_banned", False):
             raise WebSocketException(
                 code=WS_CLOSE_IP_BANNED.code, reason=WS_CLOSE_IP_BANNED.reason
             ) from refused
@@ -505,60 +437,44 @@ def _route_declares_rate_limit(route_config: RouteConfig | None) -> bool:
     )
 
 
-async def _check_route_rate_limit(
-    guard_request: GuardRequest, config: SecurityConfig
-) -> None:
-    """A route that declares its own limit is limited by the engine's rate limit
-    check, as on HTTP: the route's tier and the global one, in the HTTP buckets."""
-    middleware = _get_ws_detection_middleware(config)
-    if middleware.rate_limit_handler is None:
-        middleware.rate_limit_handler = RateLimitManager(config)
-    await _run_handshake_check(
-        guard_request, config, RateLimitCheck, WS_CLOSE_RATE_LIMIT_EXCEEDED
-    )
+_HANDSHAKE_BUCKET = "ws"
 
 
-def _skips_handshake_rate_limit(
-    guard_request: GuardRequest,
-    config: SecurityConfig,
-    route_config: RouteConfig | None,
-) -> bool:
-    state = guard_request.state
-    resolver = _get_ws_detection_middleware(config).route_resolver
-    return bool(getattr(state, "is_whitelisted", False)) or (
-        route_config is not None
-        and resolver.should_bypass_check("rate_limit", route_config)
-    )
+class _HandshakeBucketRateLimitCheck(RateLimitCheck):
+    """The engine's rate limit check with its global tier counted in the
+    handshake's own bucket, so websocket handshakes and HTTP requests of one IP
+    keep separate budgets (the key is the one ``endpoint_path="ws"`` made)."""
+
+    def _global_plan(self) -> TierPlan | None:
+        plan = super()._global_plan()
+        if plan is None:
+            return None
+        return plan._replace(tier=plan.tier._replace(bucket=_HANDSHAKE_BUCKET))
 
 
 async def _check_handshake_rate_limit(
     guard_request: GuardRequest,
     config: SecurityConfig,
+    route_config: RouteConfig | None,
     redis_handler: RedisManager | None,
-    client_ip: str,
 ) -> None:
-    try:
-        ipaddress.ip_address(client_ip)
-    except ValueError:
-        # An address the rate limiter cannot key: the IP check already refused it
-        # (or logged it under passive_mode, which admits the handshake).
-        return
-    allowed = await _guarded_redis_call(
-        check_rate_limit_by_ip(
-            client_ip, config, redis_handler=redis_handler, endpoint_path="ws"
-        ),
-        config,
-        "check_rate_limit_by_ip",
-        default=True,
+    """The engine's rate limit check, as on HTTP: the endpoint's tiers and the
+    global one. An endpoint that declares its own limit counts every tier in the
+    HTTP buckets, any other endpoint counts the global tier in the handshake's."""
+    middleware = _get_ws_detection_middleware(config)
+    limiter = middleware.rate_limit_handler
+    if limiter is None:
+        limiter = middleware.rate_limit_handler = RateLimitManager(config)
+    if redis_handler is not None and limiter.redis_handler is not redis_handler:
+        await limiter.initialize_redis(redis_handler)
+    check_class = (
+        RateLimitCheck
+        if _route_declares_rate_limit(route_config)
+        else _HandshakeBucketRateLimitCheck
     )
-    if not allowed:
-        await _deny_handshake(
-            guard_request,
-            config,
-            WS_CLOSE_RATE_LIMIT_EXCEEDED,
-            "rate_limit",
-            f"Rate limit exceeded for IP: {client_ip}",
-        )
+    await _run_handshake_check(
+        guard_request, config, check_class, WS_CLOSE_RATE_LIMIT_EXCEEDED
+    )
 
 
 def _resolve_handshake_route(
@@ -643,32 +559,15 @@ async def _run_websocket_checks(
     await _run_applicable_checks(
         guard_request, config, route_config, _CHECKS_BEFORE_IP_RULES
     )
-    if _route_declares_ip_rules(config, route_config):
-        await _check_route_ip_rules(guard_request, config, client_ip)
-    else:
-        await _check_ban(guard_request, config, client_ip)
-        admitted = await _check_ip_allowed(guard_request, config, client_ip)
-        whitelist_skips_checks = bool(config.whitelist) and not getattr(
-            config, "whitelist_access_only", False
-        )
-        # Membership, as the HTTP check decides it: a client that only passed because
-        # passive_mode logs the refusal is not on the list.
-        guard_request.state.is_whitelisted = (
-            admitted and client_ip != UNKNOWN_CLIENT_IDENTITY and whitelist_skips_checks
-        )
+    await _check_ip_rules(guard_request, config)
     await _run_applicable_checks(
         guard_request, config, route_config, _CHECKS_AFTER_IP_RULES
     )
 
-    if client_ip != UNKNOWN_CLIENT_IDENTITY and not _skips_handshake_rate_limit(
-        guard_request, config, route_config
-    ):
-        if _route_declares_rate_limit(route_config):
-            await _check_route_rate_limit(guard_request, config)
-        else:
-            await _check_handshake_rate_limit(
-                guard_request, config, redis_handler, client_ip
-            )
+    if client_ip != UNKNOWN_CLIENT_IDENTITY:
+        await _check_handshake_rate_limit(
+            guard_request, config, route_config, redis_handler
+        )
 
     await _run_applicable_checks(
         guard_request, config, route_config, _ROUTE_CHECKS_AFTER_RATE_LIMIT

@@ -74,7 +74,7 @@ def test_not_passive_cold_start_with_redis_down_keeps_503_with_retry_after() -> 
     assert response.headers["Retry-After"] == "5"
 
 
-async def _raise_redis_error(ip: str) -> bool:
+async def _raise_redis_error(*args: object, **kwargs: object) -> bool:
     raise GuardRedisError(503, "Redis operation failed")
 
 
@@ -101,8 +101,7 @@ def test_passive_warm_outage_admits_the_websocket_and_logs(
                 assert websocket.receive_text() == "connected"
 
     assert any(
-        "ip_ban_manager.is_ip_banned" in r.getMessage()
-        and "passive_mode" in r.getMessage()
+        "Error in security check ip_security (GuardRedisError)" in r.getMessage()
         for r in caplog.records
     )
 
