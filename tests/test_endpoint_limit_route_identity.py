@@ -171,7 +171,8 @@ def test_request_identity_equals_the_identity_resolve_route_returns(path: str) -
 
     middleware._populate_guard_state(guard_request, request)
 
-    assert guard_request.state.guard_route_identity in middleware.resolve_route(path)
+    identity = vars(guard_request.state)["guard_route_identity"]
+    assert identity in middleware.resolve_route(path)
 
 
 def test_request_identity_is_not_built_without_endpoint_limits() -> None:

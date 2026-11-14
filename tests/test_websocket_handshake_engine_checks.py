@@ -67,7 +67,8 @@ def _outcome(
     with TestClient(app, base_url=base, client=("127.0.0.1", 40000)) as client:
         try:
             with client.websocket_connect("/ws", headers=headers or {}) as socket:
-                return "open:" + socket.receive_text()
+                text: str = socket.receive_text()
+                return "open:" + text
         except WebSocketDisconnect as closed:
             return f"closed:{closed.code}:{closed.reason}"
 

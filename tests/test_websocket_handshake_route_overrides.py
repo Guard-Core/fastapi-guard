@@ -71,7 +71,8 @@ def _socket(
     with TestClient(app, client=(client, 40000)) as test_client:
         try:
             with test_client.websocket_connect("/ws", headers=headers or {}) as socket:
-                return "open:" + socket.receive_text()
+                text: str = socket.receive_text()
+                return "open:" + text
         except WebSocketDisconnect as closed:
             return f"closed:{closed.code}:{closed.reason}"
 
@@ -92,7 +93,8 @@ def _http(
     app: FastAPI, client: str = LOCAL, headers: dict[str, str] | None = None
 ) -> int:
     with TestClient(app, client=(client, 40000)) as test_client:
-        return test_client.get("/http", headers=headers or {}).status_code
+        status: int = test_client.get("/http", headers=headers or {}).status_code
+        return status
 
 
 def test_a_route_whitelist_refuses_a_client_outside_it_and_admits_one_inside() -> None:
