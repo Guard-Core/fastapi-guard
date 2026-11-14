@@ -15,6 +15,7 @@ from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.models import SecurityConfig
 from guard_core.testing import offline_data_settings
 
+from tests.offline_cloud_ranges import load_offline_cloud_ranges
 from tests.redis_isolation import REDIS_PREFIX
 
 SIMPLE_APP_MAIN = (
@@ -243,7 +244,9 @@ def test_stats_count_the_process_windows_when_redis_is_off(
     windows = RateLimitManager(config)
     windows.request_timestamps[WINDOWED_IP].append(time.time())
 
-    stats = TestClient(app, client=LOCAL).get("/admin/stats").json()
+    with TestClient(app, client=LOCAL) as client:
+        load_offline_cloud_ranges(client, config)
+        stats = client.get("/admin/stats").json()
 
     assert stats["rate_limit_store"] == "memory"
     assert stats["rate_limit_windows"][WINDOWED_IP] == 1

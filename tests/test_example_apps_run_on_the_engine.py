@@ -8,6 +8,8 @@ from types import ModuleType
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.offline_cloud_ranges import load_offline_cloud_ranges
+
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 BLOCKED_COUNTRY_IP = "1.2.3.4"
 ALLOWED_COUNTRY_IP = "9.9.9.9"
@@ -74,6 +76,7 @@ def test_every_documented_example_route_answers_without_a_server_error(
 ) -> None:
     module = _load_example(name, monkeypatch)
     with _example_client(module, ALLOWED_COUNTRY_IP) as client:
+        load_offline_cloud_ranges(client, module.security_config)
         paths = module.app.openapi()["paths"]
         answers = {
             (method.upper(), path): client.request(method, path).status_code
@@ -91,7 +94,9 @@ def test_example_country_block_route_blocks_the_blocked_country_only(
 ) -> None:
     module = _load_example(name, monkeypatch)
     with _example_client(module, BLOCKED_COUNTRY_IP) as client:
+        load_offline_cloud_ranges(client, module.security_config)
         blocked = client.get("/access/country-block").status_code
     with _example_client(module, ALLOWED_COUNTRY_IP) as client:
+        load_offline_cloud_ranges(client, module.security_config)
         allowed = client.get("/access/country-block").status_code
     assert (blocked, allowed) == (403, 200)

@@ -1,8 +1,11 @@
+import importlib
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from tests.offline_cloud_ranges import load_offline_cloud_ranges
 
 _STATE_CHANGING = [
     ("POST", "/blocks/patterns", {"action": "add", "pattern_reversed": "zzqq"}),
@@ -29,7 +32,9 @@ def test_the_local_client_still_reaches_the_route(
 ) -> None:
     app: FastAPI = advanced_app_main.app
 
+    security = importlib.import_module("app.security")
     with TestClient(app, client=("127.0.0.1", 50000)) as client:
+        load_offline_cloud_ranges(client, security.security_config)
         response = client.request(method, path, json=body)
 
     assert response.status_code == 200
