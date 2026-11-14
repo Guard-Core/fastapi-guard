@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import Depends, FastAPI, Request, WebSocket
@@ -8,6 +8,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketDisconnect
 
 from guard import SecurityMiddleware
+from guard.adapters import GuardState, StarletteGuardRequest
 from guard.asgi import PureASGISecurityMiddleware
 from guard.websocket import guard_websocket
 
@@ -106,3 +107,18 @@ def test_a_socket_reads_the_guards_own_client_ip() -> None:
     with TestClient(app, client=("198.51.100.7", 5000)) as client:
         with client.websocket_connect("/ws") as socket:
             assert socket.receive_text() == "198.51.100.7"
+
+
+def test_the_state_is_built_once_per_guard_request_and_read_without_a_hook() -> None:
+    request = Request({"type": "http", "headers": [], "state": {"client_ip": "x"}})
+    guard_request = StarletteGuardRequest(request)
+    assert guard_request.state is guard_request.state
+    state = cast(Any, guard_request.state)
+    assert "__getattr__" not in vars(GuardState)
+    assert getattr(state, "client_ip", None) is None
+    state.client_ip = PEER
+    assert (state.client_ip, request.state.client_ip) == (PEER, PEER)
+    del state.client_ip
+    assert getattr(state, "client_ip", None) is None
+    with pytest.raises(AttributeError):
+        del state.client_ip

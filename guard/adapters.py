@@ -13,7 +13,7 @@ from typing import Protocol, runtime_checkable
 from guard_core.exceptions import BodyReadStalledError
 from guard_core.protocols.request_protocol import GuardRequest
 from guard_core.protocols.response_protocol import GuardResponse, GuardResponseHeaders
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, State
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import get_route_path
@@ -39,31 +39,28 @@ class GuardState:
     middleware set on ``request.state`` (``client_ip``, ``is_whitelisted``) is never
     read back as the guard's own."""
 
+    # The guard's values are the instance dict, so a read is a plain attribute lookup.
+    __slots__ = ("__dict__", "_mirror")
+    _mirror: State
+
     def __init__(self, connection: HTTPConnection) -> None:
-        scope = connection.scope
-        values: dict[str, object] = scope.setdefault(_GUARD_STATE_SCOPE_KEY, {})
-        object.__setattr__(self, "_values", values)
+        values: dict[str, object] = connection.scope.setdefault(
+            _GUARD_STATE_SCOPE_KEY, {}
+        )
+        object.__setattr__(self, "__dict__", values)
         object.__setattr__(self, "_mirror", connection.state)
 
-    def __getattr__(self, name: str) -> object:
-        try:
-            value: object = object.__getattribute__(self, "_values")[name]
-        except KeyError:
-            raise AttributeError(name) from None
-        return value
-
     def __setattr__(self, name: str, value: object) -> None:
-        object.__getattribute__(self, "_values")[name] = value
-        setattr(object.__getattribute__(self, "_mirror"), name, value)
+        self.__dict__[name] = value
+        setattr(self._mirror, name, value)
 
     def __delattr__(self, name: str) -> None:
         try:
-            del object.__getattribute__(self, "_values")[name]
+            del self.__dict__[name]
         except KeyError:
             raise AttributeError(name) from None
-        mirror = object.__getattribute__(self, "_mirror")
-        if hasattr(mirror, name):
-            delattr(mirror, name)
+        if hasattr(self._mirror, name):
+            delattr(self._mirror, name)
 
 
 def asgi_scope_as_dict(scope: MutableMapping[str, object]) -> dict[str, object]:
@@ -193,7 +190,7 @@ class StarletteGuardRequest:
         in_flight.append(pending)
         raise BodyReadStalledError()
 
-    @property
+    @cached_property
     def state(self) -> GuardState:
         return GuardState(self._request)
 

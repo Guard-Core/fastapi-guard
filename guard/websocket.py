@@ -2,6 +2,7 @@ import ipaddress
 import logging
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
+from functools import cached_property
 from typing import NamedTuple
 
 from guard_core import check_rate_limit_by_ip, is_ip_allowed
@@ -188,7 +189,7 @@ class _WebSocketGuardRequest:
     async def body(self) -> bytes:
         return b""
 
-    @property
+    @cached_property
     def state(self) -> GuardState:
         return GuardState(self._websocket)
 
