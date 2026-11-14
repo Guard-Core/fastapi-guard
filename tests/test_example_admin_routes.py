@@ -10,6 +10,7 @@ import pytest
 import redis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from guard_core.handlers.cloud_handler import cloud_handler_for
 from guard_core.handlers.ipban_handler import ip_ban_manager_for
 from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.models import SecurityConfig
@@ -243,7 +244,15 @@ def test_stats_count_the_process_windows_when_redis_is_off(
     windows = RateLimitManager(config)
     windows.request_timestamps[WINDOWED_IP].append(time.time())
 
-    stats = TestClient(app, client=LOCAL).get("/admin/stats").json()
+    with TestClient(app, client=LOCAL) as client:
+        # Without Redis the ranges load on demand, in the background of the first
+        # request: that request is inside the first-fetch grace only. The offline
+        # store's snapshot is read here, once, so the test does not depend on it.
+        portal = client.portal
+        assert portal is not None
+        providers = config.block_cloud_providers or ()
+        portal.call(cloud_handler_for(config).refresh_async, providers)
+        stats = client.get("/admin/stats").json()
 
     assert stats["rate_limit_store"] == "memory"
     assert stats["rate_limit_windows"][WINDOWED_IP] == 1
