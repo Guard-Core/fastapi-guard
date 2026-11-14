@@ -1,3 +1,4 @@
+import copy
 from typing import Any, cast
 
 import pytest
@@ -122,3 +123,13 @@ def test_the_state_is_built_once_per_guard_request_and_read_without_a_hook() -> 
     assert getattr(state, "client_ip", None) is None
     with pytest.raises(AttributeError):
         del state.client_ip
+
+
+def test_a_copy_of_the_state_shares_its_values() -> None:
+    request = Request({"type": "http", "headers": [], "state": {}})
+    state = cast(Any, StarletteGuardRequest(request).state)
+    state.client_ip = PEER
+    duplicate = copy.copy(state)
+    duplicate.is_whitelisted = True
+    assert (state.is_whitelisted, duplicate.client_ip) == (True, PEER)
+    assert request.state.is_whitelisted is True

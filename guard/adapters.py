@@ -54,6 +54,12 @@ class GuardState:
         self.__dict__[name] = value
         setattr(self._mirror, name, value)
 
+    def __setstate__(self, state: tuple[dict[str, object], dict[str, State]]) -> None:
+        # copy.copy hands back (values, slots); __setattr__ would mirror too early.
+        values, slots = state
+        object.__setattr__(self, "__dict__", values)
+        object.__setattr__(self, "_mirror", slots["_mirror"])
+
     def __delattr__(self, name: str) -> None:
         try:
             del self.__dict__[name]
