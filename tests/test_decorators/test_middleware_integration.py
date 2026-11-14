@@ -1,6 +1,6 @@
 import os
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -15,8 +15,15 @@ from httpx import ASGITransport, AsyncClient
 from starlette.datastructures import Headers
 
 from guard import SecurityConfig, SecurityDecorator
-from guard.adapters import StarletteGuardResponse
+from guard.adapters import StarletteGuardRequest, StarletteGuardResponse
 from guard.middleware import SecurityMiddleware
+
+
+def _guard_state(request: Any) -> Any:
+    """The state the guard reads: a value someone else set on request.state is not
+    the guard's own, so a test that stands in for the guard writes here."""
+    return cast(Any, StarletteGuardRequest(request).state)
+
 
 REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379"
 
@@ -70,7 +77,7 @@ async def test_get_endpoint_id_with_route() -> None:
         "state": {},
     }
     mock_request = Request(scope)
-    mock_request.state.guard_endpoint_id = "test_module.test_function"
+    _guard_state(mock_request).guard_endpoint_id = "test_module.test_function"
 
     endpoint_id = middleware._get_endpoint_id(mock_request)
     assert endpoint_id == "test_module.test_function"
@@ -291,7 +298,8 @@ async def test_behavioral_rules_without_guard_decorator() -> None:
     middleware.guard_decorator = None
 
     mock_request = Mock()
-    mock_request.state.guard_decorator = None
+    mock_request.scope = {"type": "http", "path": "/test"}
+    _guard_state(mock_request).guard_decorator = None
     mock_route_config = Mock()
     mock_route_config.behavior_rules = [BehaviorRule("usage", threshold=5, window=3600)]
 
@@ -315,11 +323,13 @@ async def test_behavioral_usage_rules_with_decorator() -> None:
 
     mock_request = Mock()
     mock_request.scope = {
-        "route": Mock(endpoint=Mock(__module__="test", __qualname__="test_func"))
+        "type": "http",
+        "path": "/test",
+        "route": Mock(endpoint=Mock(__module__="test", __qualname__="test_func")),
     }
     mock_request.method = "GET"
     mock_request.url.path = "/test"
-    mock_request.state.guard_decorator = mock_guard_decorator
+    _guard_state(mock_request).guard_decorator = mock_guard_decorator
 
     mock_route_config = Mock()
     usage_rule = BehaviorRule("usage", threshold=5, window=3600)
@@ -352,11 +362,13 @@ async def test_behavioral_return_rules_with_decorator() -> None:
 
     mock_request = Mock()
     mock_request.scope = {
-        "route": Mock(endpoint=Mock(__module__="test", __qualname__="test_func"))
+        "type": "http",
+        "path": "/test",
+        "route": Mock(endpoint=Mock(__module__="test", __qualname__="test_func")),
     }
     mock_request.method = "GET"
     mock_request.url.path = "/test"
-    mock_request.state.guard_decorator = mock_guard_decorator
+    _guard_state(mock_request).guard_decorator = mock_guard_decorator
 
     mock_response = Mock()
     mock_route_config = Mock()
@@ -628,9 +640,11 @@ async def test_decorator_usage_rules_wrapper_returns_the_throttle_response() -> 
     def throttled_request() -> Mock:
         request = Mock()
         request.method = "GET"
-        request.state.guard_decorator = None
-        request.state.guard_route_id = "test.throttled"
-        request.state.guard_exclusion_scoped = False
+        request.scope = {"type": "http", "path": "/throttled"}
+        state = _guard_state(request)
+        state.guard_decorator = None
+        state.guard_route_id = "test.throttled"
+        state.guard_exclusion_scoped = False
         return request
 
     route_config = Mock()
@@ -652,9 +666,11 @@ async def test_second_usage_rules_call_on_one_request_records_nothing_more() -> 
     middleware = SecurityMiddleware(app, config=SecurityConfig(enable_redis=False))
     request = Mock()
     request.method = "GET"
-    request.state.guard_decorator = None
-    request.state.guard_route_id = "test.stored"
-    request.state.guard_exclusion_scoped = False
+    request.scope = {"type": "http", "path": "/stored"}
+    state = _guard_state(request)
+    state.guard_decorator = None
+    state.guard_route_id = "test.stored"
+    state.guard_exclusion_scoped = False
     route_config = Mock()
     route_config.behavior_rules = [
         BehaviorRule("usage", threshold=1, window=60, action="throttle")
