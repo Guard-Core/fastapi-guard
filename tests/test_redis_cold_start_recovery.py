@@ -9,6 +9,8 @@ from urllib.parse import urlparse
 import pytest
 import redis as redis_sync
 from fastapi import FastAPI
+from guard_core.handlers import _redis_reconnect_gate as reconnect_gate
+from guard_core.handlers._redis_reconnect_gate import RedisReconnectGate
 from httpx import ASGITransport, AsyncClient
 
 from guard import SecurityConfig, SecurityMiddleware
@@ -154,23 +156,52 @@ async def test_fail_open_app_started_while_redis_was_down_uses_redis_once_back(
     assert keys_under(prefix) > 0
 
 
+class InjectedClock:
+    """The reconnect gate's clock, moved only by the test, so the half-second window
+    is measured in the gate's own time and a loaded machine cannot stretch it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        self.attempts_in_flight = 0
+        monkeypatch.setattr(reconnect_gate, "monotonic", lambda: self.now)
+        enter, leave = RedisReconnectGate.enter, RedisReconnectGate.leave
+
+        def counting_enter(gate: RedisReconnectGate) -> bool:
+            claimed = enter(gate)
+            self.attempts_in_flight += claimed
+            return claimed
+
+        def counting_leave(gate: RedisReconnectGate, connected: bool) -> bool:
+            self.attempts_in_flight -= 1
+            return leave(gate, connected)
+
+        monkeypatch.setattr(RedisReconnectGate, "enter", counting_enter)
+        monkeypatch.setattr(RedisReconnectGate, "leave", counting_leave)
+
+    async def advance(self, seconds: float) -> None:
+        while self.attempts_in_flight:
+            await asyncio.sleep(0.01)
+        self.now += seconds
+
+
 async def test_fail_closed_app_serves_within_half_a_second_of_a_redis_blip(
-    forwarder: RedisForwarder, prefix: str
+    forwarder: RedisForwarder, prefix: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    clock = InjectedClock(monkeypatch)
     app = app_for(forwarder.url, prefix, fail_open=False)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         assert (await client.get("/h")).status_code == 503
-        await asyncio.sleep(0.1)
+        await clock.advance(0.1)
         forwarder.on()
-        restored = time.monotonic()
+        restored = clock.now
         first_200 = None
-        while time.monotonic() - restored < 2.0:
+        while clock.now - restored < 2.0:
             if (await client.get("/h")).status_code == 200:
-                first_200 = time.monotonic() - restored
+                first_200 = clock.now - restored
                 break
-            await asyncio.sleep(0.05)
+            await clock.advance(0.05)
         assert first_200 is not None and first_200 < 0.5
         assert (await client.get("/h")).status_code == 200
     assert keys_under(prefix) > 0
