@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from guard_core.handlers.ipban_handler import ip_ban_manager_for
 from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.models import SecurityConfig
+from guard_core.testing import offline_data_settings
 
 from tests.redis_isolation import REDIS_PREFIX
 
@@ -61,7 +62,14 @@ def example(
             request.getfixturevalue("advanced_app_main")
         ),
     }
-    return builders[request.param]()
+    app, config = builders[request.param]()
+    # The suite has no network and no GeoIP database: without offline data the cloud
+    # check and the country rules follow fail_secure once the first fetch's grace has
+    # passed, however the run is paced. The engine's helper supplies both through the
+    # public geo_ip_handler and cloud_ip_store settings.
+    for name, value in offline_data_settings("US").items():
+        setattr(config, name, value)
+    return app, config
 
 
 def test_clear_cache_route_drops_the_bans_and_the_rate_windows(
