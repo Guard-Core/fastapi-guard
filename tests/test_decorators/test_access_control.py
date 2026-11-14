@@ -8,6 +8,7 @@ from httpx._transports.asgi import ASGITransport
 
 from guard import SecurityConfig, SecurityDecorator
 from guard.middleware import SecurityMiddleware
+from tests.offline_cloud_ranges import load_offline_cloud_ranges_async
 
 
 @pytest.fixture
@@ -145,6 +146,7 @@ async def test_cloud_provider_blocking(
     decorator_app: FastAPI, security_config: SecurityConfig
 ) -> None:
     """Test cloud provider blocking decorator."""
+    await load_offline_cloud_ranges_async(security_config)
     with patch.object(cloud_handler_for(security_config), "is_cloud_ip") as mock_cloud:
         mock_cloud.return_value = False
         async with AsyncClient(
@@ -172,6 +174,7 @@ async def test_block_all_clouds_default(
     decorator_app: FastAPI, security_config: SecurityConfig
 ) -> None:
     """Test block_clouds decorator with default behavior (blocks all providers)."""
+    await load_offline_cloud_ranges_async(security_config)
     with patch.object(cloud_handler_for(security_config), "is_cloud_ip") as mock_cloud:
         mock_cloud.return_value = False
         async with AsyncClient(
