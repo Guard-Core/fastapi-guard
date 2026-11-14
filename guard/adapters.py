@@ -14,7 +14,7 @@ from guard_core.exceptions import BodyReadStalledError
 from guard_core.protocols.request_protocol import GuardRequest
 from guard_core.protocols.response_protocol import GuardResponse, GuardResponseHeaders
 from starlette.datastructures import Headers, State
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 from starlette.responses import RedirectResponse, Response
 from starlette.routing import get_route_path
 from starlette.types import Message
@@ -27,6 +27,46 @@ class _BodyStreamingResponse(Protocol):
     # Starlette's StreamingResponse and the response BaseHTTPMiddleware hands to
     # call_next both carry this attribute; a plain Response does not.
     body_iterator: AsyncIterable[_Chunk]
+
+
+_GUARD_STATE_SCOPE_KEY = "fastapi_guard.state"
+
+
+class GuardState:
+    """The request state the engine reads and writes: it holds only what the engine
+    or this adapter set during the request. Each value is also set on
+    ``request.state``, for the code that reads it there, but an attribute another
+    middleware set on ``request.state`` (``client_ip``, ``is_whitelisted``) is never
+    read back as the guard's own."""
+
+    # The guard's values are the instance dict, so a read is a plain attribute lookup.
+    __slots__ = ("__dict__", "_mirror")
+    _mirror: State
+
+    def __init__(self, connection: HTTPConnection) -> None:
+        values: dict[str, object] = connection.scope.setdefault(
+            _GUARD_STATE_SCOPE_KEY, {}
+        )
+        object.__setattr__(self, "__dict__", values)
+        object.__setattr__(self, "_mirror", connection.state)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        self.__dict__[name] = value
+        setattr(self._mirror, name, value)
+
+    def __setstate__(self, state: tuple[dict[str, object], dict[str, State]]) -> None:
+        # copy.copy hands back (values, slots); __setattr__ would mirror too early.
+        values, slots = state
+        object.__setattr__(self, "__dict__", values)
+        object.__setattr__(self, "_mirror", slots["_mirror"])
+
+    def __delattr__(self, name: str) -> None:
+        try:
+            del self.__dict__[name]
+        except KeyError:
+            raise AttributeError(name) from None
+        if hasattr(self._mirror, name):
+            delattr(self._mirror, name)
 
 
 def asgi_scope_as_dict(scope: MutableMapping[str, object]) -> dict[str, object]:
@@ -156,9 +196,9 @@ class StarletteGuardRequest:
         in_flight.append(pending)
         raise BodyReadStalledError()
 
-    @property
-    def state(self) -> State:
-        return self._request.state
+    @cached_property
+    def state(self) -> GuardState:
+        return GuardState(self._request)
 
     @property
     def scope(self) -> dict[str, object]:

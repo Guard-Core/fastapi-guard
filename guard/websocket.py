@@ -2,6 +2,7 @@ import ipaddress
 import logging
 import weakref
 from collections.abc import Awaitable, Callable, Mapping
+from functools import cached_property
 from typing import NamedTuple
 
 from guard_core import check_rate_limit_by_ip, is_ip_allowed
@@ -18,6 +19,8 @@ from guard_core.core.checks.implementations.emergency_mode import EmergencyModeC
 from guard_core.core.checks.implementations.https_enforcement import (
     HttpsEnforcementCheck,
 )
+from guard_core.core.checks.implementations.ip_security import IpSecurityCheck
+from guard_core.core.checks.implementations.rate_limit import RateLimitCheck
 from guard_core.core.checks.implementations.referrer import ReferrerCheck
 from guard_core.core.checks.implementations.request_logging import RequestLoggingCheck
 from guard_core.core.checks.implementations.required_headers import (
@@ -44,14 +47,13 @@ from guard_core.protocols.request_protocol import GuardRequest
 from guard_core.protocols.response_protocol import GuardResponse
 from guard_core.utils import UNKNOWN_CLIENT_IDENTITY, extract_client_ip, log_activity
 from starlette import status
-from starlette.datastructures import State
 from starlette.exceptions import WebSocketException
 from starlette.routing import get_route_path
 from starlette.websockets import WebSocket
 
 from guard._decorator_adoption import resolve_app_state_decorator
 from guard._middleware_state import get_state
-from guard.adapters import _join_repeated_header_lines, asgi_scope_as_dict
+from guard.adapters import GuardState, _join_repeated_header_lines, asgi_scope_as_dict
 from guard.lifespan import (
     _find_security_config,
     _find_security_middleware,
@@ -187,9 +189,9 @@ class _WebSocketGuardRequest:
     async def body(self) -> bytes:
         return b""
 
-    @property
-    def state(self) -> State:
-        return self._websocket.state
+    @cached_property
+    def state(self) -> GuardState:
+        return GuardState(self._websocket)
 
     @property
     def scope(self) -> dict[str, object]:
@@ -458,6 +460,77 @@ async def _check_ip_allowed(
     return allowed
 
 
+def _route_declares_ip_rules(
+    config: SecurityConfig, route_config: RouteConfig | None
+) -> bool:
+    if route_config is None:
+        return False
+    resolver = _get_ws_detection_middleware(config).route_resolver
+    return bool(
+        route_config.ip_whitelist
+        or route_config.ip_blacklist
+        or route_config.blocked_countries
+        or route_config.whitelist_countries
+        or resolver.should_bypass_check("ip", route_config)
+    )
+
+
+async def _check_route_ip_rules(
+    guard_request: GuardRequest, config: SecurityConfig, client_ip: str
+) -> None:
+    """The ban, the global IP lists and the endpoint's own rules (require_ip, a
+    country rule, a bypass of the ip check), decided by the engine's IP check as on
+    HTTP. A refusal of a banned client closes as banned, any other as not allowed."""
+    try:
+        await _run_handshake_check(
+            guard_request, config, IpSecurityCheck, WS_CLOSE_IP_NOT_ALLOWED
+        )
+    except WebSocketException as refused:
+        banned = await _guarded_redis_call(
+            ip_ban_manager_for(config).is_ip_banned(client_ip),
+            config,
+            "ip_ban_manager.is_ip_banned",
+            default=False,
+        )
+        if banned:
+            raise WebSocketException(
+                code=WS_CLOSE_IP_BANNED.code, reason=WS_CLOSE_IP_BANNED.reason
+            ) from refused
+        raise
+
+
+def _route_declares_rate_limit(route_config: RouteConfig | None) -> bool:
+    return route_config is not None and (
+        route_config.rate_limit is not None or bool(route_config.geo_rate_limits)
+    )
+
+
+async def _check_route_rate_limit(
+    guard_request: GuardRequest, config: SecurityConfig
+) -> None:
+    """A route that declares its own limit is limited by the engine's rate limit
+    check, as on HTTP: the route's tier and the global one, in the HTTP buckets."""
+    middleware = _get_ws_detection_middleware(config)
+    if middleware.rate_limit_handler is None:
+        middleware.rate_limit_handler = RateLimitManager(config)
+    await _run_handshake_check(
+        guard_request, config, RateLimitCheck, WS_CLOSE_RATE_LIMIT_EXCEEDED
+    )
+
+
+def _skips_handshake_rate_limit(
+    guard_request: GuardRequest,
+    config: SecurityConfig,
+    route_config: RouteConfig | None,
+) -> bool:
+    state = guard_request.state
+    resolver = _get_ws_detection_middleware(config).route_resolver
+    return bool(getattr(state, "is_whitelisted", False)) or (
+        route_config is not None
+        and resolver.should_bypass_check("rate_limit", route_config)
+    )
+
+
 async def _check_handshake_rate_limit(
     guard_request: GuardRequest,
     config: SecurityConfig,
@@ -499,7 +572,7 @@ def _resolve_handshake_route(
     middleware.engine = (
         None if scope_app is None else _find_security_middleware(scope_app)
     )
-    state = websocket.state
+    state = guard_request.state
     decorator = None if scope_app is None else resolve_app_state_decorator(scope_app)
     if decorator is not None:
         state.guard_decorator = decorator
@@ -550,7 +623,7 @@ async def _run_websocket_checks(
 ) -> None:
     guard_request: GuardRequest = _WebSocketGuardRequest(websocket)
     client_ip = await extract_client_ip(guard_request, config)
-    websocket.state.client_ip = client_ip
+    guard_request.state.client_ip = client_ip
     route_config = _resolve_handshake_route(websocket, guard_request, config, app)
 
     if client_ip == UNKNOWN_CLIENT_IDENTITY and config.fail_secure:
@@ -570,27 +643,32 @@ async def _run_websocket_checks(
     await _run_applicable_checks(
         guard_request, config, route_config, _CHECKS_BEFORE_IP_RULES
     )
-    await _check_ban(guard_request, config, client_ip)
-    admitted = await _check_ip_allowed(guard_request, config, client_ip)
-
-    whitelist_skips_checks = bool(config.whitelist) and not getattr(
-        config, "whitelist_access_only", False
-    )
-    # Membership, as the HTTP check decides it: a client that only passed because
-    # passive_mode logs the refusal is not on the list.
-    is_whitelisted = (
-        admitted and client_ip != UNKNOWN_CLIENT_IDENTITY and whitelist_skips_checks
-    )
-    websocket.state.is_whitelisted = is_whitelisted
-
+    if _route_declares_ip_rules(config, route_config):
+        await _check_route_ip_rules(guard_request, config, client_ip)
+    else:
+        await _check_ban(guard_request, config, client_ip)
+        admitted = await _check_ip_allowed(guard_request, config, client_ip)
+        whitelist_skips_checks = bool(config.whitelist) and not getattr(
+            config, "whitelist_access_only", False
+        )
+        # Membership, as the HTTP check decides it: a client that only passed because
+        # passive_mode logs the refusal is not on the list.
+        guard_request.state.is_whitelisted = (
+            admitted and client_ip != UNKNOWN_CLIENT_IDENTITY and whitelist_skips_checks
+        )
     await _run_applicable_checks(
         guard_request, config, route_config, _CHECKS_AFTER_IP_RULES
     )
 
-    if client_ip != UNKNOWN_CLIENT_IDENTITY and not is_whitelisted:
-        await _check_handshake_rate_limit(
-            guard_request, config, redis_handler, client_ip
-        )
+    if client_ip != UNKNOWN_CLIENT_IDENTITY and not _skips_handshake_rate_limit(
+        guard_request, config, route_config
+    ):
+        if _route_declares_rate_limit(route_config):
+            await _check_route_rate_limit(guard_request, config)
+        else:
+            await _check_handshake_rate_limit(
+                guard_request, config, redis_handler, client_ip
+            )
 
     await _run_applicable_checks(
         guard_request, config, route_config, _ROUTE_CHECKS_AFTER_RATE_LIMIT

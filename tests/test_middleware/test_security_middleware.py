@@ -2540,7 +2540,7 @@ async def test_populate_guard_state_marks_only_unresolved_routes() -> None:
     unmatched = StarletteRequest(_http_scope(app, "GET", "/missing"))
     unmatched_guard = StarletteGuardRequest(unmatched)
     middleware._populate_guard_state(unmatched_guard, unmatched)
-    assert unmatched_guard.state.guard_route_unresolved is True
+    assert vars(unmatched_guard.state)["guard_route_unresolved"] is True
 
     matched = StarletteRequest(_http_scope(app, "GET", "/known"))
     matched_guard = StarletteGuardRequest(matched)

@@ -13,6 +13,12 @@ ___
 Unreleased
 ----------
 
+- **Fixed (docs)** - **The changelog and the release notes hold the same text, and a test keeps them so.** `docs/release-notes.md` carried the v8.0.1 section as its own while the changelog ran it into v8.0.2, one unreleased entry (the startup report of a `detection_exclusion(path_params=...)` name its route lacks) was missing from the release notes, and four older sections (v7.3.0, v7.1.0, v4.0.2 and v3.0.0) were worded differently in the two files. The sections now match, taking the changelog's wording, and `tests/test_release_notes_parity.py` fails when a version section differs or when a released section is marked unreleased. Ten release dates (v8.0.1, v7.7.0, v7.5.0, v6.0.0, v5.1.1, v4.4.0, v4.2.1, v3.0.2, v2.1.3 and v2.1.2) were the day before the release or earlier and now carry the day of the GitHub release.
+
+- **Fixed** - **The websocket handshake applies the endpoint's own IP and rate limit rules (release note, behavior change).** A decorator on a `@app.websocket` endpoint was silently skipped for the ban, IP-list and rate-limit steps: `require_ip(whitelist=...)` and `require_ip(blacklist=...)` did not refuse or admit anyone, `block_countries` and `allow_countries` did not apply, `bypass(["ip"])` and `bypass(["rate_limit"])` did not bypass, and `rate_limit(...)` and `geo_rate_limit(...)` did not limit. An endpoint that declares IP rules now gets guard-core's `IpSecurityCheck`, the check the HTTP pipeline runs, so its lists and country rules apply with the global ones, and a banned client is still closed as banned whatever the endpoint declares. An endpoint that declares its own rate limit now gets `RateLimitCheck`, which counts the route's tier and the global one in the HTTP pipeline's buckets, where an endpoint without one keeps the isolated handshake bucket. `bypass(["rate_limit"])` skips the handshake limit. The user agent override of an endpoint already applied.
+
+- **Fixed** - **A `client_ip` another middleware set on `request.state` no longer replaces the address the guard resolves (release note, behavior change).** The engine read `request.state.client_ip` first and trusted it, and Starlette's `request.state` is shared with every middleware, so a middleware in front of the guard that set `client_ip` (to a proxy-resolved address, or to anything) made the guard skip its own forwarded-header resolution and judge that address, for HTTP and for the WebSocket handshake. The engine now reads an object the guard owns: it holds only what the engine and the adapter set during the request, and each value is also set on `request.state`, so `request.state.client_ip` and the other documented attributes read as before. A value another middleware set under one of those names is never read as the guard's own, and the guard's own value replaces it on `request.state`.
+
 - **Fixed** - **The lifespan, status and websocket helpers serve `PureASGISecurityMiddleware` apps as well as `SecurityMiddleware` apps (release note, behavior change).** They matched only `SecurityMiddleware`, so a pure-ASGI app skipped the Redis release and `release_app` at shutdown and `add_status_route` raised. They now find either class, and a lookup returns the instance the app built instead of constructing a second `SecurityMiddleware`. A constructor error in a middleware that is only found before the app starts is no longer swallowed: it is raised, as it would be when the app builds its stack.
 
 - **Fixed** - **A route whose `matches()` raises is logged and the request is flagged unresolved (release note, behavior change).** The exception was swallowed, so the route's decorators silently stopped applying. The adapter now logs it with the traceback (once a minute per route class) and marks the request unresolved, so `route_resolution_strict=True` refuses it.
@@ -38,6 +44,8 @@ Unreleased
 - **Fixed** - **A route decorated by a different `SecurityDecorator` is reported when the route table is walked, and a mounted app that runs its own guard middleware is left to it (release note, behavior change).** A route whose route id the middleware's decorator does not know was decorated by another `SecurityDecorator` instance, so none of its decorators applied, and the walk skipped it without a word. The lifespan warm and the walk on each route-table change now report it with guard-core's `route.unknown_to_decorator` kind: with `fail_on_misconfiguration=True` the boot stops and every request is refused with a fresh `MisconfigurationError` until the route uses the middleware's decorator, with it off one WARNING is logged per route. A decorator that was created and decorated nothing, and a route that uses the middleware's decorator, are not reported. A `Mount` or `Host` whose app runs its own guard middleware (added with `add_middleware`, given as the `Mount`'s middleware, or wrapped in `PureASGISecurityMiddleware`) is no longer walked, and the outer middleware no longer takes a route id from inside it, so the outer middleware neither warns about those routes nor refuses them (before, it logged a false warning and, with `fail_on_misconfiguration=True`, answered 500) and the inner middleware alone enforces them. A route limit inside such a mount answers its first 429 on the same request as before (the fourth, with `requests=3`). A `Mount` with no guard middleware of its own is still checked by the outer one.
 
 - **Fixed** - **A route added after startup is checked when it is added, not when it is first requested (release note, behavior change).** The check of every `detection_exclusion(path_params=...)` declaration used to run at startup and at the first request, so a route added to the app, to an already included router, to a `Mount` or to a `Host` after that was only caught when someone requested it. The middleware now compares the route lists of the app and of every included router, mount and host with the ones it last checked, on each request, at the cost of the number of lists and not of routes, and walks the whole table again only when one changed. Without `fail_on_misconfiguration` each new problem is warned once; with it every request is refused with a fresh `MisconfigurationError` until the route is fixed, and one line is logged per change. The cache holds numbers and messages only, so a dropped app is still freed.
+
+- **Added** - **A `detection_exclusion(path_params=...)` name its route does not have is reported at startup.** The warm on the lifespan startup walks `app.routes` (included routers and mounts with their prefixes) and reports each declared name that is missing from the route template, or has no literal segment before it, through guard-core's `report_misconfiguration`: a startup failure with `fail_on_misconfiguration=True`, a WARNING with it off. Under `--lifespan off` the first request logs the same problems once as WARNINGs and never raises.
 
 - **Changed** - **`fail_on_misconfiguration` now governs the first-request report of a `detection_exclusion(path_params=...)` problem (release note, behavior change).** Without lifespan wiring the middleware used to log one WARNING at the first request whatever the flag said; with `fail_on_misconfiguration=True` the first request, and every request while the problem stands, now raises the engine's error (a `ValueError` listing every problem) and the request fails instead of being served with an exemption that exempts nothing or the whole path. With the flag off the first request logs one WARNING per problem, as before. Each problem carries a stable kind, `decorator.detection_exclusion.param_not_in_template` or `decorator.detection_exclusion.param_without_literal_segment`, from one guard-core helper that every adapter shares.
 
@@ -198,7 +206,7 @@ Community fixes and exempt_ips lockstep: trailing-slash route config, block resp
 
 ___
 
-v8.0.1 (2026-09-23)
+v8.0.1 (2026-09-24)
 -------------------
 
 CI hardening, live smoke suite, agent docs; guard-core 4.0.4 tracking (v8.0.1)
@@ -273,7 +281,7 @@ Lockstep release tracking guard-core 3.14.0: missing-client rejection, forwarded
 
 ___
 
-v7.7.0 (2026-08-24)
+v7.7.0 (2026-08-25)
 -------------------
 
 Lockstep release tracking guard-core 3.13.0: detection hardening and the breaking auth-verifier requirement (v7.7.0)
@@ -316,7 +324,7 @@ Advanced example now initializes at startup, a lint gate that could not fail, an
 
 ___
 
-v7.5.0 (2026-08-05)
+v7.5.0 (2026-08-09)
 -------------------
 
 Pipeline composition support and quality-gate repairs (v7.5.0)
@@ -384,9 +392,9 @@ Security pipeline assembly delegated to guard-core's check factory (v7.3.0)
 ---------------------------------------------------------------------------------
 
 - **Changed** - The security pipeline is now assembled by guard-core's `build_default_pipeline()`. New guard-core checks are picked up automatically; the middleware no longer hand-lists check classes.
-- **Compatibility (behavior change from guard-core 3.5.0)** - Global IP whitelist/blacklist and country rules now apply on routes carrying per-route decorator config; previously any decorated route silently bypassed every global IP and country rule. A client outside a configured global `whitelist` now receives `403` on decorated routes that previously served it. A route-level `@ip_whitelist` grants access only, not trust: the matched request is still rate-limited, user-agent-filtered, cloud-provider-checked, attack-scanned, and country-checked, while global `whitelist` membership still confers full trust. The IP and country aspects are evaluated independently - a route `@ip_whitelist` match does not bypass country rules; only a route `@whitelist_countries` match overrides the global country gate. See the guard-core 3.5.0 changelog for migration guidance.
-- **Tests** - The decorator suite now exercises rate-limiting, user-agent, and suspicious-activity decorators through the enforced pipeline using a non-whitelisted client, with explicit coverage for the decorated-route `403` behavior and for a route `@ip_whitelist` client still being rate-limited. Endpoint-response assertions use `203.0.113.5` (RFC 5737 TEST-NET-3) added to the fixture's global whitelist - those tests exercise decorator behavior, not IP security, and the old `127.0.0.1` address only passed because of the bypass this release closes.
-- **Requires** - `guard-core>=3.5.0` (declared as unconstrained `guard-core` in pyproject; documented here for upgrade guidance). The pipeline factory and the decorated-route enforcement ship in guard-core 3.5.0; installing against an older guard-core fails at middleware initialization with an `ImportError`.
+- **Compatibility (behavior change from guard-core 3.5.0)** - Global IP whitelist/blacklist and country rules now apply on routes carrying per-route decorator config; previously any decorated route silently bypassed every global IP and country rule. A client outside a configured global `whitelist` now receives `403` on decorated routes that previously served it. A route-level `@ip_whitelist` now grants access only, not trust: the matched request is still rate-limited, user-agent-filtered, cloud-provider-checked, attack-scanned, and country-checked, while global `whitelist` membership still confers full trust. The IP and country aspects are evaluated independently - a route `@ip_whitelist` match does not bypass country rules; only a route `@whitelist_countries` match overrides the global country gate. See the guard-core 3.5.0 changelog for the full description and migration guidance.
+- **Tests** - The decorator test suite now exercises the rate-limiting, user-agent, and suspicious-activity decorators through the enforced security pipeline using a non-whitelisted client, with explicit coverage for the new decorated-route `403` behavior and for a route `@ip_whitelist` client still being rate-limited. Previously these tests sent requests from a globally-whitelisted address, so the security pipeline short-circuited and the decorator logic was never exercised.
+- **Requires** - `guard-core>=3.5.0` (declared as unconstrained `guard-core` in pyproject; documented here for upgrade guidance). The pipeline factory (`build_default_pipeline`) and the decorated-route IP/country enforcement this release relies on ship in guard-core 3.5.0; installing against an older guard-core fails at middleware initialization with an `ImportError`.
 
 ___
 
@@ -445,11 +453,11 @@ ASGI-lifespan-driven warm-up and Starlette body-typing fix (v7.1.0)
 -------------------------------------------------------------------
 
 - **Added** - `guard.lifespan.guard_lifespan` and `guard.lifespan.make_lifespan(existing_lifespan=None)` helpers. Wire `app = FastAPI(lifespan=guard_lifespan)` to fully initialize guard-core's security pipeline, agent integrations, OTEL/Logfire providers, Redis connection, and cloud-IP cache during ASGI lifespan startup. First request hits a pre-warmed middleware with zero re-initialization. Backed by a per-`SecurityConfig` shared-state registry (`guard._middleware_state`) - Starlette's middleware-stack architecture would normally create a separate `SecurityMiddleware` instance for the request path (causing duplicate `composite_handler.start()` calls and leaked agent/OTEL worker tasks), but the registry guarantees per-config init runs exactly once and the live request-handling instance adopts the spawned instance's pipeline/agent/event-bus by reference.
-- **Added** - `SecurityMiddleware.mark_initialized()`: public method used by the lifespan helpers to record that initialization has completed.
+- **Added** - `SecurityMiddleware.mark_initialized()`: public method used by the lifespan helpers to record that initialization has completed, so external callers no longer have to reach into the underscore-prefixed `_initialized` attribute.
 - **Changed** - `SecurityMiddleware` now backs its per-instance state (security pipeline, composite agent handler, event bus, metrics collector, response factory, validator, bypass handler, behavioral processor) via a module-level `guard._middleware_state` registry keyed by `id(config)`. Multiple `SecurityMiddleware` instances sharing the same `SecurityConfig` (e.g. a lifespan-spawned instance + Starlette's live request-handling instance, or a sub-app mounted middleware) now share state by reference instead of each rebuilding their own copy. Eliminates the `OTEL TracerProvider already set` warning that previously fired on first request when `enable_otel=True` or `enable_logfire=True` and `guard_lifespan` was wired in.
-- **Documented** - `SecurityMiddleware.initialize()` is now formally part of the public API for advanced lifespan integration patterns. Without lifespan wiring, initialization happens lazily on the first request via the existing fallback path.
-- **Fixed** - `StarletteGuardResponse.body` now always returns `bytes` instead of leaking `bytes | memoryview` from the underlying Starlette `Response`, silencing a pre-existing mypy invariance error.
-- **Requires** - `guard-core>=3.1.0` (declared as unconstrained `guard-core` in pyproject; documented here for upgrade guidance).
+- **Documented** - `SecurityMiddleware.initialize()` is now formally part of the public API for advanced lifespan integration patterns. Without lifespan wiring, fastapi-guard still works correctly: initialization happens lazily on the first request via the existing fallback path.
+- **Fixed** - `StarletteGuardResponse.body` now always returns `bytes` instead of leaking `bytes | memoryview` from the underlying Starlette `Response`, silencing a pre-existing mypy invariance error and ensuring downstream code that calls `len()` / slicing on the body sees consistent types.
+- **Requires** - `guard-core>=3.1.0` (declared as unconstrained `guard-core` in pyproject; documented here for upgrade guidance). v3.1.0 brings NOSCRIPT-aware rate limiting, `lazy_init=True` as the default, the `cloud_ip_store` factory protocol, and country-code/cloud-provider normalization in decorators and dynamic rules.
 
 ___
 
@@ -466,7 +474,7 @@ Fail-secure by default (upstream), agent-stats surface, version reporting (v7.0.
 
 ___
 
-v6.0.0 (2026-04-26)
+v6.0.0 (2026-04-27)
 --------------------
 
 CORS routed through SecurityMiddleware via guard_core.cors_handler (v6.0.0)
@@ -495,7 +503,7 @@ guard-core 2.0.0 adoption (v5.2.0)
 
 ___
 
-v5.1.1 (2026-04-24)
+v5.1.1 (2026-04-25)
 -------------------
 
 Integration fixes for OTel + enrichment pipeline (v5.1.1)
@@ -547,7 +555,7 @@ Bug Fixes (v4.4.1)
 
 ___
 
-v4.4.0 (2026-03-14)
+v4.4.0 (2026-03-15)
 -------------------
 
 New Features (v4.4.0)
@@ -610,7 +618,7 @@ Support/Compatibility (v4.2.2)
 
 ___
 
-v4.2.1 (2025-11-05)
+v4.2.1 (2025-11-16)
 -------------------
 
 Bug Fixes (v4.2.1)
@@ -773,9 +781,9 @@ New Features (v4.0.2)
 
 - **Sus Patterns Handler Overhaul**: Complete redesign of the suspicious patterns detection system with modular architecture
   - **Pattern Compiler**: Safe regex execution with configurable timeouts to prevent ReDoS attacks
-  - **Content Preprocessor**: Intelligent content truncation that preserves attack signatures
+  - **Content Preprocessor**: Heuristic content truncation that searches the trimmed bytes for known attack-pattern matches and preserves them in the retained slice
   - **Semantic Analyzer**: Heuristic-based detection using TF-IDF and n-gram analysis for obfuscated attacks
-  - **Performance Monitor**: Real-time tracking of pattern execution times and anomaly detection
+  - **Performance Monitor**: Tracks regex pattern execution times and warns when an individual pattern exceeds the configured slow-pattern threshold (slow-pattern monitoring, not request-anomaly detection)
   - **Enhanced Detection API**: Rich detection results with threat scores, detailed threat information, and performance metrics
   - **Lazy Component Initialization**: Detection components only load when explicitly configured
   - **Comprehensive Configuration**: New `detection_*` configuration options for fine-tuning all components
@@ -792,7 +800,7 @@ Improvements (v4.0.2)
 
 ___
 
-v3.0.2 (2025-07-22)
+v3.0.2 (2025-07-23)
 -------------------
 
 Security Fixes (v3.0.2)
@@ -827,22 +835,22 @@ New Features (v3.0.0)
   - Access control decorators for IP filtering, geographic restrictions, and cloud provider blocking
   - Authentication decorators for HTTPS enforcement, auth requirements, and API key validation
   - Rate limiting decorators with custom limits and geographic rate limiting
-  - Behavioral analysis decorators for usage monitoring, return pattern detection, and frequency analysis
+  - Threshold-based behavior decorators: per-IP request counting, response-pattern matching, and suspicious-frequency triggers (deterministic threshold matching, not learning-based)
   - Content filtering decorators for content type validation, size limits, and user agent blocking
   - Advanced decorators for time windows, suspicious detection, and honeypot detection
   - Route-specific configuration that can override global middleware settings
   - Seamless integration with existing SecurityMiddleware
-- **Behavior Manager**: Added behavioral analysis and monitoring system
-  - `BehaviorTracker` for tracking and analyzing user behavior patterns
-  - `BehaviorRule` for defining behavioral analysis rules
-  - Support for endpoint usage tracking, return pattern analysis, and frequency detection
+- **Behavior Manager**: Added threshold-based behavior tracking and monitoring
+  - `BehaviorTracker` for tracking per-IP and per-endpoint request patterns
+  - `BehaviorRule` for defining threshold-based behavior rules
+  - Support for endpoint usage tracking, return pattern matching, and frequency-threshold detection
   - Multiple pattern formats including JSON paths, regex, and status codes
-  - Automated actions (ban, alert, log, throttle) based on behavioral thresholds
-  - Redis integration for distributed behavioral tracking
+  - Automated actions (ban, alert, log, throttle) when configured thresholds are exceeded
+  - Redis integration for distributed behavior-counter storage
 
 ___
 
-v2.1.3 (2025-06-18)
+v2.1.3 (2025-06-20)
 -------------------
 
 Bug Fixes (v2.1.3)
@@ -852,7 +860,7 @@ Bug Fixes (v2.1.3)
 
 ___
 
-v2.1.2 (2025-05-26)
+v2.1.2 (2025-05-27)
 -------------------
 
 Improvements (v2.1.2)

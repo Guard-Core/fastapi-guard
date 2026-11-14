@@ -14,6 +14,8 @@ from guard_core.handlers.ipban_handler import ip_ban_manager_for
 from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.models import SecurityConfig
 
+from tests.redis_isolation import REDIS_PREFIX
+
 SIMPLE_APP_MAIN = (
     Path(__file__).resolve().parents[1] / "examples" / "simple_app" / "main.py"
 )
@@ -48,6 +50,11 @@ def _advanced_app(advanced_app_main: Any) -> tuple[FastAPI, SecurityConfig]:
 def example(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[FastAPI, SecurityConfig]:
+    # The example apps read these from the environment at import: the tests name them
+    # instead of relying on the shell that runs them (a missing token ends the
+    # advanced app's import with exit 3, and the default prefix is never reset).
+    monkeypatch.setenv("IPINFO_TOKEN", "test_token")
+    monkeypatch.setenv("REDIS_PREFIX", REDIS_PREFIX)
     builders: dict[str, Callable[[], tuple[FastAPI, SecurityConfig]]] = {
         "simple_app": lambda: _simple_app(monkeypatch),
         "advanced_app": lambda: _advanced_app(
@@ -72,8 +79,8 @@ def test_clear_cache_route_drops_the_bans_and_the_rate_windows(
         windows.request_timestamps[WINDOWED_IP].append(time.time())
         assert portal.call(bans.is_ip_banned, BANNED_IP)
         assert windows.request_timestamps[WINDOWED_IP]
-        visitor = TestClient(app, client=(REDIS_WINDOWED_IP, 50000))
-        assert visitor.get("/").status_code == 200
+        with TestClient(app, client=(REDIS_WINDOWED_IP, 50000)) as visitor:
+            assert visitor.get("/").status_code == 200
         assert _redis_window_keys(config, REDIS_WINDOWED_IP)
 
         response = client.post("/admin/clear-cache")
@@ -202,9 +209,13 @@ def test_stats_name_redis_as_the_store_when_redis_holds_the_windows(
     example: tuple[FastAPI, SecurityConfig],
 ) -> None:
     app, config = example
-    visitor = TestClient(app, client=("203.0.113.5", 50000))
-    for _ in range(5):
-        assert visitor.get("/").status_code == 200
+    # One client in a with block keeps one event loop for the five requests. Without
+    # it each request runs on a loop of its own and closes it, while the Redis window
+    # writes and the cloud range refresh the first request starts are still on the
+    # connection the previous loop held, so a write can be lost.
+    with TestClient(app, client=("203.0.113.5", 50000)) as visitor:
+        for _ in range(5):
+            assert visitor.get("/").status_code == 200
     assert _redis_window_keys(config, "203.0.113.5")
 
     stats = TestClient(app, client=LOCAL).get("/admin/stats").json()
@@ -219,7 +230,10 @@ def test_stats_count_the_process_windows_when_redis_is_off(
 ) -> None:
     app, config = example
     monkeypatch.setattr(config, "enable_redis", False)
-    RateLimitManager(config).request_timestamps[WINDOWED_IP].append(time.time())
+    # The engine keeps one manager per config in a weak table: holding this one is
+    # what makes the route read the same window.
+    windows = RateLimitManager(config)
+    windows.request_timestamps[WINDOWED_IP].append(time.time())
 
     stats = TestClient(app, client=LOCAL).get("/admin/stats").json()
 
