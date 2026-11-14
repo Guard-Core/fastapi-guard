@@ -7,12 +7,12 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import Depends, FastAPI, WebSocket
 from fastapi.testclient import TestClient
-from guard_core import check_rate_limit_by_ip as real_check_rate_limit_by_ip
 from guard_core.core.events import SecurityEventBus
 from guard_core.exceptions import GuardRedisError
 from guard_core.handlers import ratelimit_handler as ratelimit_handler_module
 from guard_core.handlers.ipban_handler import ip_ban_manager
 from guard_core.handlers.ipinfo_handler import IPInfoManager
+from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.handlers.redis_handler import RedisManager
 from guard_core.models import SecurityConfig
 from starlette.exceptions import WebSocketException
@@ -248,7 +248,7 @@ async def test_websocket_guard_request_url_path_strips_root_path() -> None:
     assert guard_request.url_path == "/ws"
 
 
-async def _raise_ip_ban_redis_error(ip: str) -> bool:
+async def _raise_ip_ban_redis_error(*args: Any, **kwargs: Any) -> bool:
     raise GuardRedisError(503, "Redis operation failed")
 
 
@@ -273,7 +273,7 @@ def test_guard_websocket_skips_ip_ban_check_when_redis_fail_open(
                 assert websocket.receive_text() == "connected"
 
     assert any(
-        "ip_ban_manager.is_ip_banned" in r.message and "failing open" in r.message
+        "ban lookup skipped" in r.message and "redis_fail_open=True" in r.message
         for r in caplog.records
     )
 
@@ -316,18 +316,22 @@ def test_guard_websocket_skips_ip_ban_check_when_not_fail_secure(
             with client.websocket_connect("/ws") as websocket:
                 assert websocket.receive_text() == "connected"
 
-    assert any("ip_ban_manager.is_ip_banned" in r.message for r in caplog.records)
+    assert any(
+        "Error in security check ip_security (GuardRedisError)" in r.message
+        for r in caplog.records
+    )
 
 
 def test_guard_websocket_closes_with_1013_when_rate_limit_check_fails_secure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "guard.websocket.check_rate_limit_by_ip", _raise_rate_limit_redis_error
+        RateLimitManager, "check_rate_limit_tiers", _raise_rate_limit_redis_error
     )
     config = SecurityConfig(
         enable_redis=False,
         enable_penetration_detection=False,
+        enable_rate_limiting=True,
         redis_fail_open=False,
         fail_secure=True,
     )
@@ -678,16 +682,6 @@ async def test_guard_websocket_reuses_the_middlewares_redis_manager(
         await websocket.accept()
         await websocket.send_text("connected")
 
-    captured: dict[str, Any] = {}
-
-    async def _capturing_check_rate_limit_by_ip(*args: Any, **kwargs: Any) -> bool:
-        captured["redis_handler"] = kwargs.get("redis_handler")
-        return await real_check_rate_limit_by_ip(*args, **kwargs)
-
-    monkeypatch.setattr(
-        "guard.websocket.check_rate_limit_by_ip", _capturing_check_rate_limit_by_ip
-    )
-
     with TestClient(app, client=("127.0.0.1", 12345)) as client:
         with client.websocket_connect("/ws") as websocket:
             assert websocket.receive_text() == "connected"
@@ -701,8 +695,8 @@ async def test_guard_websocket_reuses_the_middlewares_redis_manager(
 
     assert exc_info.value.code == 1008
     assert exc_info.value.reason == "Rate limit exceeded"
-    assert captured["redis_handler"] is not None
-    assert captured["redis_handler"] is RedisManager._instance
+    assert RateLimitManager(config).redis_handler is RedisManager._instance
+    assert RedisManager._instance is not None
 
 
 async def test_make_guard_websocket_warns_once_and_falls_back_to_memory_store(
@@ -768,16 +762,6 @@ async def test_make_guard_websocket_uses_the_given_redis_handler(
 
     redis_handler = RedisManager(config)
 
-    captured: dict[str, Any] = {}
-
-    async def _capturing_check_rate_limit_by_ip(*args: Any, **kwargs: Any) -> bool:
-        captured["redis_handler"] = kwargs.get("redis_handler")
-        return await real_check_rate_limit_by_ip(*args, **kwargs)
-
-    monkeypatch.setattr(
-        "guard.websocket.check_rate_limit_by_ip", _capturing_check_rate_limit_by_ip
-    )
-
     dependency = make_guard_websocket(config, redis_handler=redis_handler)
     app = FastAPI()
 
@@ -803,7 +787,7 @@ async def test_make_guard_websocket_uses_the_given_redis_handler(
 
     assert exc_info.value.code == 1008
     assert exc_info.value.reason == "Rate limit exceeded"
-    assert captured["redis_handler"] is redis_handler
+    assert RateLimitManager(config).redis_handler is redis_handler
 
 
 async def test_make_guard_websocket_never_mutates_the_redis_singletons_config(
