@@ -112,6 +112,7 @@ async def test_ip_access_control(
 )
 async def test_country_access_control(
     decorator_app: FastAPI,
+    security_config: SecurityConfig,
     endpoint: str,
     country: str,
     expected_status: int,
@@ -127,9 +128,7 @@ async def test_country_access_control(
         "FR": "11.11.11.11",
     }
 
-    with patch(
-        "guard_core.handlers.ipinfo_handler.IPInfoManager.get_country"
-    ) as mock_geo:
+    with patch.object(security_config.geo_ip_handler, "get_country") as mock_geo:
         mock_geo.return_value = country
 
         async with AsyncClient(
@@ -207,13 +206,13 @@ async def test_security_bypass(decorator_app: FastAPI) -> None:
         assert response.status_code == 200
 
 
-async def test_multiple_decorators(decorator_app: FastAPI) -> None:
+async def test_multiple_decorators(
+    decorator_app: FastAPI, security_config: SecurityConfig
+) -> None:
     """Stacked decorators enforce every aspect independently (guard-core 3.5.0):
     an ip_whitelist match grants the IP aspect only, so a route-blocked
     country still denies the request."""
-    with patch(
-        "guard_core.handlers.ipinfo_handler.IPInfoManager.get_country"
-    ) as mock_geo:
+    with patch.object(security_config.geo_ip_handler, "get_country") as mock_geo:
         mock_geo.return_value = "US"
         async with AsyncClient(
             transport=ASGITransport(app=decorator_app), base_url="http://test"
