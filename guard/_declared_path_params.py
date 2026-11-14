@@ -5,7 +5,7 @@ from guard_core.adapter_support import (
     Problem,
     config_logger,
     detection_exclusion_path_param_problems,
-    report_declared_path_param_problems,
+    report_route_declaration_problems,
     route_unknown_to_decorator_problem,
 )
 from guard_core.decorators.base import BaseSecurityDecorator, RouteConfig
@@ -81,7 +81,7 @@ def report_declared_path_params(
         config_logger.error(
             "Every request is refused until this is fixed: %s", "; ".join(problems)
         )
-    report_declared_path_param_problems(
+    report_route_declaration_problems(
         config, problems, logger=config_logger, stacklevel=2
     )
 
