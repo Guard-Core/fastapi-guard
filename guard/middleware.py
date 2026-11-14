@@ -12,6 +12,7 @@ from fastapi.encoders import jsonable_encoder
 from guard_core import apply_security_headers_settings
 from guard_core.adapter_support import (
     hold_app_scope,
+    initialize_agent_handler,
     observe_sampled_key,
     release_app_scope,
 )
@@ -25,7 +26,7 @@ from guard_core.core.responses import ErrorResponseFactory, ResponseContext
 from guard_core.core.routing import RouteConfigResolver, RoutingContext
 from guard_core.core.validation import RequestValidator, ValidationContext
 from guard_core.decorators.base import BaseSecurityDecorator, RouteConfig
-from guard_core.exceptions import AgentPackageNotInstalledError, GuardRedisError
+from guard_core.exceptions import GuardRedisError
 from guard_core.handlers.cloud_handler import cloud_handler_for
 from guard_core.handlers.cors_handler import CorsHandler, is_preflight
 from guard_core.handlers.ratelimit_handler import RateLimitManager
@@ -36,7 +37,6 @@ from guard_core.protocols.agent_protocol import JsonValue
 from guard_core.protocols.request_protocol import GuardRequest
 from guard_core.utils import (
     extract_client_ip,
-    invoke_error_hook,
     setup_custom_logging,
 )
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -66,7 +66,15 @@ from guard.adapters import (
 )
 
 if TYPE_CHECKING:
+    from guard_agent import AgentConfig
+
     from guard._middleware_state import MiddlewareState
+
+
+def _load_agent_handler_class() -> Callable[["AgentConfig"], AgentHandlerProtocol]:
+    from guard_agent import GuardAgentHandler
+
+    return GuardAgentHandler
 
 
 def _static_file_is_served(static_files: StaticFiles, scope: Scope) -> bool:
@@ -181,31 +189,13 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
             self.redis_handler = RedisManager(config)
 
-        self.agent_handler: AgentHandlerProtocol | None = None
-        self.agent_degraded = False
-        if config.enable_agent:
-            try:
-                agent_config = config.to_agent_config()
-                from guard_agent import GuardAgentHandler
-
-                if agent_config is None:
-                    raise ValueError(
-                        "Agent enabled but configuration is invalid. "
-                        "Check agent_api_key and other required fields."
-                    )
-                self.agent_handler = GuardAgentHandler(agent_config)
-                self.logger.info("Guard Agent initialized successfully")
-            except AgentPackageNotInstalledError as e:
-                self._on_agent_init_failed(
-                    config,
-                    e,
-                    "Agent enabled but guard-agent is not installed. "
-                    "Install with: pip install fastapi-guard[agent]",
-                )
-            except Exception as e:
-                self._on_agent_init_failed(
-                    config, e, f"Failed to initialize Guard Agent: {e}"
-                )
+        self.agent_handler: AgentHandlerProtocol | None
+        self.agent_handler, self.agent_degraded = initialize_agent_handler(
+            config,
+            self.logger,
+            _load_agent_handler_class,
+            "pip install fastapi-guard[agent]",
+        )
 
         self.security_pipeline: SecurityCheckPipeline | None = None
         self._routing_app: object = None
@@ -398,16 +388,6 @@ class SecurityMiddleware(BaseHTTPMiddleware):
     @property
     def guard_response_factory(self) -> StarletteResponseFactory:
         return self._guard_response_factory
-
-    def _on_agent_init_failed(
-        self, config: SecurityConfig, exc: Exception, message: str
-    ) -> None:
-        self.agent_degraded = True
-        invoke_error_hook(config.on_error, "agent_init", exc, {})
-        if config.agent_strict:
-            raise exc
-        self.logger.error(message)
-        self.logger.warning("Continuing without agent functionality")
 
     @property
     def agent_stats(self) -> dict[str, JsonValue]:
