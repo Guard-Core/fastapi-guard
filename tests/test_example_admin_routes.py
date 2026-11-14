@@ -79,8 +79,8 @@ def test_clear_cache_route_drops_the_bans_and_the_rate_windows(
         windows.request_timestamps[WINDOWED_IP].append(time.time())
         assert portal.call(bans.is_ip_banned, BANNED_IP)
         assert windows.request_timestamps[WINDOWED_IP]
-        visitor = TestClient(app, client=(REDIS_WINDOWED_IP, 50000))
-        assert visitor.get("/").status_code == 200
+        with TestClient(app, client=(REDIS_WINDOWED_IP, 50000)) as visitor:
+            assert visitor.get("/").status_code == 200
         assert _redis_window_keys(config, REDIS_WINDOWED_IP)
 
         response = client.post("/admin/clear-cache")
@@ -209,9 +209,13 @@ def test_stats_name_redis_as_the_store_when_redis_holds_the_windows(
     example: tuple[FastAPI, SecurityConfig],
 ) -> None:
     app, config = example
-    visitor = TestClient(app, client=("203.0.113.5", 50000))
-    for _ in range(5):
-        assert visitor.get("/").status_code == 200
+    # One client in a with block keeps one event loop for the five requests. Without
+    # it each request runs on a loop of its own and closes it, while the Redis window
+    # writes and the cloud range refresh the first request starts are still on the
+    # connection the previous loop held, so a write can be lost.
+    with TestClient(app, client=("203.0.113.5", 50000)) as visitor:
+        for _ in range(5):
+            assert visitor.get("/").status_code == 200
     assert _redis_window_keys(config, "203.0.113.5")
 
     stats = TestClient(app, client=LOCAL).get("/admin/stats").json()
