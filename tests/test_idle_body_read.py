@@ -211,10 +211,11 @@ def _raw_post(
 
 def test_a_client_that_sends_headers_and_no_body_gets_408_on_a_real_server() -> None:
     with _serve(_echo_app(_config())) as port:
+        _, prompt_round_trip = _raw_post(port, [(0, b"ab")])
         status, elapsed = _raw_post(port, [], declared=10)
 
     assert status == 408
-    assert elapsed < 1.5
+    assert elapsed < prompt_round_trip + 1.5
 
 
 def test_a_slow_client_that_keeps_sending_is_not_cut_off() -> None:

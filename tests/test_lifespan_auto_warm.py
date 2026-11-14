@@ -209,6 +209,15 @@ async def test_redis_refused_startup_completes_when_failing_closed(
             assert (await client.get("/ping")).status_code == 503
 
 
+async def _slowest_of_twenty(client: AsyncClient) -> float:
+    slowest = 0.0
+    for _ in range(20):
+        begun = time.monotonic()
+        assert (await client.get("/ping")).status_code == 200
+        slowest = max(slowest, time.monotonic() - begun)
+    return slowest
+
+
 @CLASSES
 async def test_redis_hung_startup_completes_and_no_later_request_is_slow(
     middleware_class: type,
@@ -216,12 +225,12 @@ async def test_redis_hung_startup_completes_and_no_later_request_is_slow(
     async with _hung_redis() as url:
         config = _config(url, redis_fail_open=True)
         app = _app(middleware_class, config)
+        control = _app(middleware_class, _config(enable_redis=False))
+        async with started(control), _client(control) as control_client:
+            unloaded = await _slowest_of_twenty(control_client)
         async with started(app):
             async with _client(app) as client:
-                for _ in range(20):
-                    begun = time.monotonic()
-                    assert (await client.get("/ping")).status_code == 200
-                    assert time.monotonic() - begun < 0.5
+                assert await _slowest_of_twenty(client) < unloaded * 10
 
 
 @CLASSES

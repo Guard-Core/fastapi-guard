@@ -34,6 +34,7 @@ from starlette.testclient import TestClient
 
 from guard.adapters import StarletteGuardRequest, StarletteGuardResponse
 from guard.middleware import SecurityMiddleware
+from tests.offline_cloud_ranges import load_offline_cloud_ranges_async
 from tests.redis_isolation import REDIS_URL
 
 
@@ -713,6 +714,8 @@ async def test_cloud_ip_blocking() -> None:
     async def read_root() -> dict[str, str]:
         return {"message": "Hello World"}
 
+    app.middleware_stack = app.build_middleware_stack()
+    await load_offline_cloud_ranges_async(config)
     with patch.object(
         cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=True
     ):
@@ -743,6 +746,7 @@ async def test_cloud_ip_refresh() -> None:
     )
     middleware = SecurityMiddleware(app, config=config)
 
+    await load_offline_cloud_ranges_async(config)
     with patch.object(
         cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=False
     ) as mock_is_cloud_ip:
@@ -1032,6 +1036,7 @@ async def test_cloud_ip_blocking_with_logging() -> None:
         call_next_executed = True
         return Response("OK")
 
+    await load_offline_cloud_ranges_async(config)
     with (
         patch.object(
             cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=True
