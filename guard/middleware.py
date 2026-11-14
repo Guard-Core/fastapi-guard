@@ -738,7 +738,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             if app_decorator:
                 guard_request.state.guard_decorator = app_decorator
 
-        self._routing_app = request.scope.get("app")
+        self._routing_app = app_obj
         self._route_walk_failed = False
         route, path_params, template, owned = self._resolve_route_match(request.scope)
         if self._route_walk_failed:
@@ -748,7 +748,15 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             return
 
         self._record_route_template(guard_request, template)
+        self._record_endpoint_identity(guard_request, route, owned, path_params)
 
+    def _record_endpoint_identity(
+        self,
+        guard_request: StarletteGuardRequest,
+        route: object,
+        owned: bool,
+        path_params: Mapping[str, object],
+    ) -> None:
         ep = getattr(route, "endpoint", None)
         if ep is None:
             return
@@ -756,8 +764,12 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         route_id = _route_id_of(ep, owned)
         if route_id is not None:
             guard_request.state.guard_route_id = route_id
-        if hasattr(ep, "__module__") and hasattr(ep, "__qualname__"):
-            guard_request.state.guard_endpoint_id = f"{ep.__module__}.{ep.__qualname__}"
+        try:
+            endpoint_id = f"{ep.__module__}.{ep.__qualname__}"
+        except AttributeError:
+            pass
+        else:
+            guard_request.state.guard_endpoint_id = endpoint_id
         if getattr(self.security_pipeline, "needs_route_identity", False):
             guard_request.state.guard_route_identity = (ep, _path_params(path_params))
 

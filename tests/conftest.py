@@ -12,12 +12,14 @@ from guard_core import release_app
 from guard_core.core.initialization.handler_initializer import HandlerInitializer
 from guard_core.handlers import cloud_handler as cloud_handler_module
 from guard_core.handlers.cloud_handler import cloud_handler
+from guard_core.handlers.cloud_ip_stores import InMemoryCloudIpStore
 from guard_core.handlers.ipban_handler import reset_global_state
 from guard_core.handlers.ipinfo_handler import IPInfoManager
 from guard_core.handlers.ratelimit_handler import rate_limit_handler
 from guard_core.handlers.redis_handler import RedisManager
 from guard_core.handlers.suspatterns_handler import sus_patterns_handler
 from guard_core.models import SecurityConfig
+from guard_core.testing import offline_data_settings
 from pytest import TempPathFactory
 
 from guard._middleware_state import _STATE_REGISTRY, clear_state_registry
@@ -177,6 +179,7 @@ async def reset_state() -> AsyncGenerator[None, None]:
     if cloud_instance:
         cloud_instance.ip_ranges = {"AWS": set(), "GCP": set(), "Azure": set()}
         cloud_instance.redis_handler = None
+        cloud_instance.set_store(InMemoryCloudIpStore())
 
     # Reset IPInfoManager
     if IPInfoManager._instance:
@@ -197,7 +200,7 @@ def security_config() -> SecurityConfig:
         SecurityConfig: A configured SecurityConfig object.
     """
     return SecurityConfig(
-        geo_ip_handler=IPInfoManager(IPINFO_TOKEN, None),
+        **offline_data_settings("US"),
         enable_redis=False,
         enable_penetration_detection=False,
         whitelist=("127.0.0.1", "203.0.113.5"),

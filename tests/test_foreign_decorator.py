@@ -135,7 +135,9 @@ async def test_a_foreign_route_stops_the_boot_with_the_flag_on(
     app, _ = _root(middleware_class, _config(fail_on_misconfiguration=True))
     app.include_router(_router(SecurityDecorator(_config())), prefix="/pkg")
 
-    assert await Lifespan(app).start() == "lifespan.startup.failed"
+    lifespan = Lifespan(app)
+    assert await lifespan.start() == "lifespan.startup.failed"
+    await lifespan.stop()
 
 
 @CLASSES
