@@ -21,9 +21,9 @@ jobs:
     permissions:
       issues: write # comment on a first issue
       pull-requests: write # comment on a first pull request
-    uses: Guard-Core/.github/.github/workflows/greetings.yml@b77067336bbd96d7b8244ca425de197bdcf0001c # greetings (merged commit)
+    uses: Guard-Core/.github/.github/workflows/greetings.yml@e66f1d94576a0d3566e67d3fb71b35e992e3f394 # cve-gate-2026-11-15
     with:
-      tools_ref: b77067336bbd96d7b8244ca425de197bdcf0001c
+      tools_ref: e66f1d94576a0d3566e67d3fb71b35e992e3f394
       issue_message: |
         Thanks for opening your first issue on **fastapi-guard**!
 
