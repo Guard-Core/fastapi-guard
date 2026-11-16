@@ -115,7 +115,7 @@ from pathlib import Path
 # Initialize with custom database location
 ipinfo_db = IPInfoManager(
     token="your_token",
-    db_path=Path("/custom/path/ipinfo.db"),  # default is ./data/ipinfo/country_asn.mmdb
+    db_path=Path("data/custom/ipinfo.db"),  # default is ./data/ipinfo/country_asn.mmdb
 )
 await ipinfo_db.initialize()
 
