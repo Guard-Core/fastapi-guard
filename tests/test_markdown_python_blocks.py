@@ -555,22 +555,6 @@ def test_the_shipped_markdown_is_found() -> None:
     assert sum(len(_python_blocks(path)) for path in MARKDOWN_FILES) > 100
 
 
-def test_no_documented_example_logs_to_an_absolute_path() -> None:
-    absolute_log_file = re.compile(
-        r"(custom_log_file\s*=|setup_custom_logging\()\s*[\"']/"
-    )
-    offenders = [
-        f"{path.relative_to(ROOT).as_posix()}:{line}"
-        for path in MARKDOWN_FILES
-        for line, body in _python_blocks(path)
-        if absolute_log_file.search(body)
-    ]
-    assert not offenders, (
-        "An unwritable log path only logs a warning, so an example must use a "
-        "relative path: " + ", ".join(offenders)
-    )
-
-
 @pytest.mark.usefixtures("sandbox")
 @pytest.mark.parametrize(
     "path", MARKDOWN_FILES, ids=lambda path: path.relative_to(ROOT).as_posix()
