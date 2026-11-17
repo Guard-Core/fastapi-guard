@@ -9,6 +9,7 @@ import pytest
 import redis
 
 from tests.conftest import REDIS_PREFIX, REDIS_URL
+from tests.redis_isolation import refuse_connections_to_the_default_redis_port
 
 OUTSIDE_KEY = "wp35a:outside:sentinel"
 INSIDE_KEY = f"{REDIS_PREFIX}wp35a:inside:leftover"
@@ -49,6 +50,57 @@ def test_a_connection_to_port_6379_is_refused_and_recorded(
         socket.create_connection(("localhost", 6379), timeout=1)
     assert refused_redis_connections
     refused_redis_connections.clear()
+
+
+LOOPBACK_FORMS_OF_6379 = [
+    ("localhost", 6379),
+    ("LOCALHOST", 6379),
+    ("localhost.localdomain", 6379),
+    ("127.0.0.1", 6379),
+    ("127.0.0.2", 6379),
+    ("127.255.255.254", 6379),
+    ("::1", 6379, 0, 0),
+    ("::ffff:127.0.0.1", 6379, 0, 0),
+    ("::ffff:127.0.0.2", 6379, 0, 0),
+]
+
+
+def _a_socket_for(address: tuple[object, ...]) -> socket.socket:
+    family = socket.AF_INET6 if ":" in str(address[0]) else socket.AF_INET
+    return socket.socket(family)
+
+
+@pytest.mark.parametrize("address", LOOPBACK_FORMS_OF_6379)
+def test_every_loopback_form_of_port_6379_is_refused_before_the_lowest_layer(
+    address: tuple[object, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    refused_redis_connections: list[tuple[object, ...]],
+) -> None:
+    reached: list[object] = []
+    monkeypatch.setattr(socket.socket, "connect", lambda self, a: reached.append(a))
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda self, a: reached.append(a))
+    refuse_connections_to_the_default_redis_port(monkeypatch)
+    with _a_socket_for(address) as client:
+        with pytest.raises(ConnectionRefusedError):
+            client.connect(address)
+        assert client.connect_ex(address) == 111
+    assert reached == []
+    refused_redis_connections.clear()
+
+
+@pytest.mark.parametrize("address", [("192.0.2.1", 6379), ("127.0.0.2", 6538)])
+def test_another_host_or_another_port_is_not_refused(
+    address: tuple[object, ...],
+    monkeypatch: pytest.MonkeyPatch,
+    refused_redis_connections: list[tuple[object, ...]],
+) -> None:
+    reached: list[object] = []
+    monkeypatch.setattr(socket.socket, "connect", lambda self, a: reached.append(a))
+    refuse_connections_to_the_default_redis_port(monkeypatch)
+    with _a_socket_for(address) as client:
+        client.connect(address)
+    assert reached == [address]
+    assert not refused_redis_connections
 
 
 def _run_in_a_fresh_interpreter(

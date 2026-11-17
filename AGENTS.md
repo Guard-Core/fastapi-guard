@@ -244,10 +244,10 @@ addopts = "--cov=guard --cov-report=term-missing"
 
 ```bash
 # Run specific test file
-REDIS_URL=redis://localhost:6379 uv run pytest tests/test_security_headers/test_middleware_coverage.py -v
+REDIS_URL=redis://localhost:6538 uv run pytest tests/test_security_headers/test_middleware_coverage.py -v
 
 # Run with pattern matching
-REDIS_URL=redis://localhost:6379 uv run pytest -k "security_headers" -v
+REDIS_URL=redis://localhost:6538 uv run pytest -k "security_headers" -v
 ```
 
 ## Code Quality Standards
