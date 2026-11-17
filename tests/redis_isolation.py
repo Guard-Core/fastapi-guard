@@ -1,13 +1,12 @@
 import os
 import socket
 from typing import Any
-from urllib.parse import urlparse
 
 import pytest
 import redis
 from guard_core.models import SecurityConfig
 
-REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379"
+REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6538"
 REDIS_PREFIX = os.getenv("REDIS_PREFIX") or f"test:fastapi_guard:{os.getpid()}:"
 
 DEFAULT_REDIS_PORT = 6379
@@ -17,8 +16,6 @@ refused_connections: list[tuple[Any, ...]] = []
 
 
 def _is_forbidden_default_port(address: object) -> bool:
-    if (urlparse(REDIS_URL).port or DEFAULT_REDIS_PORT) == DEFAULT_REDIS_PORT:
-        return False
     return (
         isinstance(address, tuple)
         and len(address) >= 2

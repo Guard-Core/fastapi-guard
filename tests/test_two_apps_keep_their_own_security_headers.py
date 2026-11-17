@@ -11,7 +11,7 @@ ORIGIN_A = "https://a.example"
 ORIGIN_B = "https://b.example"
 
 
-REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379"
+REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6538"
 
 
 def _app(

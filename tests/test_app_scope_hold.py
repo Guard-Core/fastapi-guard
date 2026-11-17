@@ -13,7 +13,7 @@ from starlette.types import Receive, Scope, Send
 from guard import PureASGISecurityMiddleware, SecurityConfig, SecurityMiddleware
 from tests.redis_isolation import suite_redis_prefix
 
-REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379"
+REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6538"
 PROXY = "10.0.0.1"
 MIDDLEWARES = [SecurityMiddleware, PureASGISecurityMiddleware]
 

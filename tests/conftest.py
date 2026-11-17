@@ -69,7 +69,7 @@ def _retire_the_app_modules() -> None:
 @pytest.fixture
 def advanced_app_main(monkeypatch: pytest.MonkeyPatch) -> object:
     monkeypatch.setenv(
-        "REDIS_URL", os.environ.get("REDIS_URL", "redis://localhost:6379")
+        "REDIS_URL", os.environ.get("REDIS_URL", "redis://localhost:6538")
     )
     monkeypatch.syspath_prepend(str(ADVANCED_APP_DIR))
     # Every module of the app goes, not only app.main: a module left from an earlier

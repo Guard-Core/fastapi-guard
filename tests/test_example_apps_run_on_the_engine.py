@@ -43,7 +43,7 @@ class _CountryStubGeoIPHandler:
 def _load_example(name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.setenv("IPINFO_TOKEN", "test_token")
     monkeypatch.setenv(
-        "REDIS_URL", os.environ.get("REDIS_URL", "redis://localhost:6379")
+        "REDIS_URL", os.environ.get("REDIS_URL", "redis://localhost:6538")
     )
     if name == "simple_app":
         spec = importlib.util.spec_from_file_location(
