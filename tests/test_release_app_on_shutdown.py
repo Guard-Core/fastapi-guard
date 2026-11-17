@@ -73,11 +73,6 @@ def collector_off() -> Iterator[None]:
             gc.enable()
 
 
-# guard-core keeps the last config handed to each of three engine singletons, so up to
-# three of this test's configs may outlive their apps. More is a leaked app.
-_ENGINE_SINGLETON_CONFIGS = 3
-
-
 def _alive(configs: list[weakref.ref[SecurityConfig]]) -> int:
     gc.collect()
     return sum(1 for reference in configs if reference() is not None)
@@ -129,7 +124,10 @@ def test_two_hundred_released_apps_leave_no_config_and_hand_back_the_default() -
         assert _default_ban_manager_serves_a_new_app_and_releases_the_probe(own), (
             "the default did not serve a new app after the previous app was released"
         )
-    assert _alive(own) <= _ENGINE_SINGLETON_CONFIGS
+    # guard-core keeps the last config it was handed in a few singletons, so hand it
+    # one the test does not track: after that, none of the tracked configs is held.
+    _serve_once(_app(_config()))
+    assert _alive(own) == 0
 
 
 def test_apps_that_share_a_prefix_keep_the_default_until_the_last_one_is_released() -> (
