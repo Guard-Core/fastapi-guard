@@ -46,9 +46,11 @@ jobs:
     permissions:
       contents: write # attach the SBOM to the release
       security-events: write # SARIF
-    uses: Guard-Core/.github/.github/workflows/cve-scan.yml@b77067336bbd96d7b8244ca425de197bdcf0001c # cve-scan (merged commit)
+    uses: Guard-Core/.github/.github/workflows/cve-scan.yml@e66f1d94576a0d3566e67d3fb71b35e992e3f394 # cve-gate-2026-11-15
+    secrets:
+      ISSUES_TOKEN: ${{ secrets.ISSUES_TOKEN }}
     with:
-      tools_ref: b77067336bbd96d7b8244ca425de197bdcf0001c
+      tools_ref: e66f1d94576a0d3566e67d3fb71b35e992e3f394
       release_tag: ${{ github.event.release.tag_name }}
 
   publish:
