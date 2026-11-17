@@ -57,26 +57,31 @@ def _connect_websocket_once(app: FastAPI) -> None:
         pass
 
 
-def _live_security_configs() -> int:
+def _alive(configs: list[weakref.ref[SecurityConfig]]) -> int:
     gc.collect()
-    return sum(1 for o in gc.get_objects() if isinstance(o, SecurityConfig))
+    return sum(1 for reference in configs if reference() is not None)
 
 
-def _serve_apps(apps: int, serve: Callable[[FastAPI], None]) -> int:
+def _serve_apps(
+    apps: int, serve: Callable[[FastAPI], None], own: list[weakref.ref[SecurityConfig]]
+) -> int:
     for _ in range(apps):
-        serve(_app(SecurityConfig(enable_redis=False)))
-    return _live_security_configs()
+        config = SecurityConfig(enable_redis=False)
+        own.append(weakref.ref(config))
+        serve(_app(config))
+        del config
+    return _alive(own)
 
 
 @pytest.mark.parametrize("serve", [_request_once, _connect_websocket_once])
 def test_dropped_apps_do_not_keep_their_security_config(
     serve: Callable[[FastAPI], None],
 ) -> None:
-    baseline = _live_security_configs()
-    live_after_10 = _serve_apps(10, serve)
-    live_after_50 = _serve_apps(40, serve)
-    assert live_after_10 - baseline <= ENGINE_SINGLETON_CONFIGS
-    assert live_after_50 == live_after_10
+    own: list[weakref.ref[SecurityConfig]] = []
+    live_after_10 = _serve_apps(10, serve, own)
+    live_after_50 = _serve_apps(40, serve, own)
+    assert live_after_10 <= ENGINE_SINGLETON_CONFIGS
+    assert live_after_50 <= ENGINE_SINGLETON_CONFIGS
 
 
 def test_one_app_reuses_one_detection_middleware_across_connections() -> None:
