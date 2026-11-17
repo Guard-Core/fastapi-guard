@@ -45,8 +45,8 @@ services:
 
     redis:
       image: redis:alpine
-      ports:
-        - "6379:6379"
+      # No host publish: the containers reach it by service name and the host
+      # suites use their own Redis on 6538 (nothing of ours binds host 6379).
       volumes:
         - redis-data:/data
       command: redis-server --save 60 1 --loglevel warning
