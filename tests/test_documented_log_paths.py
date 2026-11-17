@@ -57,7 +57,7 @@ def _absolute_log_paths(tree: ast.AST) -> list[int]:
         for target in node.targets
         if isinstance(target, ast.Name)
     }
-    lines = []
+    lines: list[int] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.keyword) and node.arg == "custom_log_file":
             if _is_absolute(node.value, names):
@@ -73,7 +73,7 @@ def _absolute_log_paths(tree: ast.AST) -> list[int]:
 
 
 def _offenders_in_python_blocks() -> list[str]:
-    found = []
+    found: list[str] = []
     for path in MARKDOWN_FILES:
         for first_line, body in _python_blocks(path):
             try:
@@ -88,7 +88,7 @@ def _offenders_in_python_blocks() -> list[str]:
 
 
 def _offenders_in_other_blocks() -> list[str]:
-    found = []
+    found: list[str] = []
     for path in MARKDOWN_FILES:
         text = path.read_text(encoding="utf-8")
         for fence in _ANY_FENCE.finditer(text):
