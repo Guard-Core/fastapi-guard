@@ -715,26 +715,18 @@ async def test_cloud_ip_blocking() -> None:
         return {"message": "Hello World"}
 
     app.middleware_stack = app.build_middleware_stack()
-    await load_offline_cloud_ranges_async(config)
-    with patch.object(
-        cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=True
-    ):
+    await load_offline_cloud_ranges_async(config, ["13.59.0.0/16"])
+    statuses = {}
+    for client_ip in ("13.59.255.255", "8.8.8.8"):
         async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
+            transport=ASGITransport(app=app, client=(client_ip, 12345)),
+            base_url="http://test",
         ) as client:
-            response = await client.get(
-                "/", headers={"X-Forwarded-For": "13.59.255.255"}
-            )
-            assert response.status_code == status.HTTP_403_FORBIDDEN
-
-    with patch.object(
-        cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=False
-    ):
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            response = await client.get("/", headers={"X-Forwarded-For": "8.8.8.8"})
-            assert response.status_code == status.HTTP_200_OK
+            statuses[client_ip] = (await client.get("/")).status_code
+    assert statuses == {
+        "13.59.255.255": status.HTTP_403_FORBIDDEN,
+        "8.8.8.8": status.HTTP_200_OK,
+    }
 
 
 @pytest.mark.asyncio
@@ -747,6 +739,7 @@ async def test_cloud_ip_refresh() -> None:
     middleware = SecurityMiddleware(app, config=config)
 
     await load_offline_cloud_ranges_async(config)
+    # The claim is that dispatch consults the cloud check, not range membership.
     with patch.object(
         cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=False
     ) as mock_is_cloud_ip:
@@ -1021,10 +1014,9 @@ async def test_cloud_ip_blocking_with_logging() -> None:
     """Test cloud IP blocking with logging functionality"""
     app = FastAPI()
     config = SecurityConfig(
-        block_cloud_providers=frozenset({"AWS", "GCP", "Azure"}),
+        block_cloud_providers=frozenset({"AWS"}),
         whitelist=(),  # IP passes via patched check_ip_access
         blacklist=(),  # Empty blacklist
-        trusted_proxies=("13.59.255.255",),  # Trust the IP as proxy
         enable_penetration_detection=False,
     )
     middleware = SecurityMiddleware(app, config=config)
@@ -1036,11 +1028,8 @@ async def test_cloud_ip_blocking_with_logging() -> None:
         call_next_executed = True
         return Response("OK")
 
-    await load_offline_cloud_ranges_async(config)
+    await load_offline_cloud_ranges_async(config, ["13.59.0.0/16"])
     with (
-        patch.object(
-            cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=True
-        ),
         patch(
             "guard_core.core.checks.implementations.cloud_provider.log_activity"
         ) as mock_log,
@@ -1059,7 +1048,7 @@ async def test_cloud_ip_blocking_with_logging() -> None:
                 "type": "http",
                 "method": "GET",
                 "path": "/",
-                "headers": [(b"x-forwarded-for", b"13.59.255.255")],
+                "headers": [],
                 "client": ("13.59.255.255", 12345),
                 "query_string": b"",
                 "server": ("testserver", 80),
@@ -1076,7 +1065,10 @@ async def test_cloud_ip_blocking_with_logging() -> None:
         assert_log_activity_called_with(
             mock_log,
             log_type="suspicious",
-            reason="Blocked cloud provider IP: 13.59.255.255",
+            reason=(
+                "Blocked cloud provider IP: 13.59.255.255 - "
+                "IP belongs to blocked cloud provider: AWS (13.59.0.0/16)"
+            ),
             level="WARNING",
             passive_mode=False,
             check_name="cloud_provider",
@@ -1088,15 +1080,10 @@ async def test_cloud_ip_blocking_with_logging() -> None:
             "call_next should not be executed when IP is blocked"
         )
 
-    with (
-        patch.object(
-            cloud_handler_for(config, bind=True), "is_cloud_ip", return_value=False
-        ),
-        patch(
-            "guard_core.core.checks.implementations.ip_security.check_ip_access",
-            new_callable=AsyncMock,
-            return_value=IpAccessResult(allowed=True, reason=""),
-        ),
+    with patch(
+        "guard_core.core.checks.implementations.ip_security.check_ip_access",
+        new_callable=AsyncMock,
+        return_value=IpAccessResult(allowed=True, reason=""),
     ):
 
         async def receive2() -> dict[str, str | bytes]:
@@ -1107,7 +1094,7 @@ async def test_cloud_ip_blocking_with_logging() -> None:
                 "type": "http",
                 "method": "GET",
                 "path": "/",
-                "headers": [(b"x-forwarded-for", b"192.168.1.1")],
+                "headers": [],
                 "client": ("192.168.1.1", 12345),
                 "query_string": b"",
                 "server": ("testserver", 80),

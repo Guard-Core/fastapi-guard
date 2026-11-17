@@ -142,59 +142,43 @@ async def test_country_access_control(
             assert response.status_code == expected_status, description
 
 
+_AWS_RANGE = "54.240.0.0/16"
+
+
 async def test_cloud_provider_blocking(
     decorator_app: FastAPI, security_config: SecurityConfig
 ) -> None:
-    """Test cloud provider blocking decorator."""
-    await load_offline_cloud_ranges_async(security_config)
-    with patch.object(cloud_handler_for(security_config), "is_cloud_ip") as mock_cloud:
-        mock_cloud.return_value = False
-        async with AsyncClient(
-            transport=ASGITransport(app=decorator_app), base_url="http://test"
-        ) as client:
-            response = await client.get(
-                "/block-clouds",
-                headers={"X-Forwarded-For": "192.168.1.1"},
-            )
-            assert response.status_code == 200
-
-        mock_cloud.return_value = True
-        async with AsyncClient(
-            transport=ASGITransport(app=decorator_app), base_url="http://test"
-        ) as client:
-            response = await client.get(
-                "/block-clouds",
-                # NOTE: AWS IP
-                headers={"X-Forwarded-For": "54.240.0.1"},
-            )
-            assert response.status_code == 403
+    """A client inside the loaded provider ranges is blocked, one outside is not."""
+    await load_offline_cloud_ranges_async(security_config, [_AWS_RANGE])
+    async with AsyncClient(
+        transport=ASGITransport(app=decorator_app), base_url="http://test"
+    ) as client:
+        outside = await client.get(
+            "/block-clouds", headers={"X-Forwarded-For": "192.168.1.1"}
+        )
+        inside = await client.get(
+            "/block-clouds", headers={"X-Forwarded-For": "54.240.0.1"}
+        )
+    assert outside.status_code == 200
+    assert inside.status_code == 403
 
 
 async def test_block_all_clouds_default(
     decorator_app: FastAPI, security_config: SecurityConfig
 ) -> None:
-    """Test block_clouds decorator with default behavior (blocks all providers)."""
-    await load_offline_cloud_ranges_async(security_config)
-    with patch.object(cloud_handler_for(security_config), "is_cloud_ip") as mock_cloud:
-        mock_cloud.return_value = False
-        async with AsyncClient(
-            transport=ASGITransport(app=decorator_app), base_url="http://test"
-        ) as client:
-            response = await client.get(
-                "/block-all-clouds",
-                headers={"X-Forwarded-For": "192.168.1.1"},
-            )
-            assert response.status_code == 200
-
-        mock_cloud.return_value = True
-        async with AsyncClient(
-            transport=ASGITransport(app=decorator_app), base_url="http://test"
-        ) as client:
-            response = await client.get(
-                "/block-all-clouds",
-                headers={"X-Forwarded-For": "54.240.0.1"},  # AWS IP
-            )
-            assert response.status_code == 403
+    """block_clouds() with no argument blocks a client inside any provider's ranges."""
+    await load_offline_cloud_ranges_async(security_config, [_AWS_RANGE])
+    async with AsyncClient(
+        transport=ASGITransport(app=decorator_app), base_url="http://test"
+    ) as client:
+        outside = await client.get(
+            "/block-all-clouds", headers={"X-Forwarded-For": "192.168.1.1"}
+        )
+        inside = await client.get(
+            "/block-all-clouds", headers={"X-Forwarded-For": "54.240.0.1"}
+        )
+    assert outside.status_code == 200
+    assert inside.status_code == 403
 
 
 async def test_security_bypass(decorator_app: FastAPI) -> None:
