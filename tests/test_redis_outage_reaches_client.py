@@ -82,3 +82,14 @@ def test_passive_mode_admits_during_a_runtime_outage(path: str) -> None:
 def test_redis_fail_open_admits_during_a_runtime_outage(path: str) -> None:
     status, _ = _status_and_retry_after_after_redis_died(path, redis_fail_open=True)
     assert status == 200
+
+
+@pytest.mark.parametrize("path", ["/open", "/health"])
+def test_a_health_route_the_guard_does_not_exclude_answers_503_not_500(
+    path: str,
+) -> None:
+    status, retry_after = _status_and_retry_after_after_redis_died(
+        path, exclude_paths=[]
+    )
+    assert status == 503
+    assert retry_after == "5"
