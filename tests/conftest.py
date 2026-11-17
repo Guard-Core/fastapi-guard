@@ -39,6 +39,15 @@ thread_guard.install()
 
 point_security_config_defaults_at_the_test_redis()
 
+# GUARD_TESTS_CLOUD_FIRST_FETCH_GRACE=0 runs the suite with no first-fetch grace, so a
+# test that passes only inside the 30 s grace fails here. Unset keeps the engine's
+# value.
+_CLOUD_FIRST_FETCH_GRACE = os.environ.get("GUARD_TESTS_CLOUD_FIRST_FETCH_GRACE")
+if _CLOUD_FIRST_FETCH_GRACE is not None:
+    cloud_handler_module.CloudManager._FIRST_FETCH_GRACE_SECONDS = float(
+        _CLOUD_FIRST_FETCH_GRACE
+    )
+
 # The example apps read both from the environment at import, so a bare `pytest` run
 # names them here: a real token or prefix in the environment wins.
 os.environ["IPINFO_TOKEN"] = os.getenv("IPINFO_TOKEN") or "test_token"
