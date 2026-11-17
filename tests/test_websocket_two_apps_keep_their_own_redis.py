@@ -13,7 +13,7 @@ from guard.middleware import SecurityMiddleware
 from guard.websocket import guard_websocket
 from tests.redis_isolation import suite_redis_prefix
 
-REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6538")
 
 
 def _app(config: SecurityConfig) -> FastAPI:

@@ -18,8 +18,10 @@ Basic Logging
 By default, FastAPI Guard logs all security events to standard Python logging facilities. You can configure custom log paths using the `custom_log_file` parameter in the `SecurityConfig`.
 
 ```python
-config = SecurityConfig(custom_log_file="/path/to/security.log")
+config = SecurityConfig(custom_log_file="security.log")
 ```
+
+If the file cannot be created or opened (a read-only file system, a missing permission), the middleware logs a `Failed to create log file` warning at startup and keeps logging to the console only; it does not raise.
 
 ___
 

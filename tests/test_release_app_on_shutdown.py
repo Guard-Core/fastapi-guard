@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import weakref
 from collections.abc import Iterator
 
 import pytest
@@ -47,8 +48,11 @@ def _default_ban_manager_serves_a_new_app() -> bool:
     return ip_ban_manager_for(new_app_config, bind=True) is ipban_module.ip_ban_manager
 
 
-def _default_ban_manager_serves_a_new_app_and_releases_the_probe() -> bool:
+def _default_ban_manager_serves_a_new_app_and_releases_the_probe(
+    own: list[weakref.ref[SecurityConfig]],
+) -> bool:
     probe = _config()
+    own.append(weakref.ref(probe))
     served = ip_ban_manager_for(probe, bind=True) is ipban_module.ip_ban_manager
     release_app(probe)
     return served
@@ -69,9 +73,9 @@ def collector_off() -> Iterator[None]:
             gc.enable()
 
 
-def _live_security_configs() -> int:
+def _alive(configs: list[weakref.ref[SecurityConfig]]) -> int:
     gc.collect()
-    return sum(1 for o in gc.get_objects() if isinstance(o, SecurityConfig))
+    return sum(1 for reference in configs if reference() is not None)
 
 
 @pytest.mark.usefixtures("collector_off")
@@ -111,13 +115,19 @@ def test_the_released_apps_state_is_dropped_from_the_registry() -> None:
 
 @pytest.mark.usefixtures("collector_off")
 def test_two_hundred_released_apps_leave_no_config_and_hand_back_the_default() -> None:
-    before = _live_security_configs()
+    own: list[weakref.ref[SecurityConfig]] = []
     for _ in range(_APPS):
-        _serve_once(_app(_config()))
-        assert _default_ban_manager_serves_a_new_app_and_releases_the_probe(), (
+        config = _config()
+        own.append(weakref.ref(config))
+        _serve_once(_app(config))
+        del config
+        assert _default_ban_manager_serves_a_new_app_and_releases_the_probe(own), (
             "the default did not serve a new app after the previous app was released"
         )
-    assert _live_security_configs() - before == 0
+    # guard-core keeps the last config it was handed in a few singletons, so hand it
+    # one the test does not track: after that, none of the tracked configs is held.
+    _serve_once(_app(_config()))
+    assert _alive(own) == 0
 
 
 def test_apps_that_share_a_prefix_keep_the_default_until_the_last_one_is_released() -> (

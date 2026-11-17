@@ -174,3 +174,49 @@ def test_a_client_on_the_whitelist_is_marked_whitelisted() -> None:
     app = _app(_config(whitelist=("127.0.0.1",), whitelist_access_only=False))
 
     assert _outcome(app) == "open:True"
+
+
+def _messages_of(caplog: pytest.LogCaptureFixture) -> str:
+    return "\n".join(record.getMessage() for record in caplog.records)
+
+
+def test_a_client_off_the_whitelist_is_rate_limited_on_the_handshake_in_passive_mode(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = _app(
+        _config(
+            whitelist=("10.9.9.9",),
+            whitelist_access_only=False,
+            passive_mode=True,
+            enable_rate_limiting=True,
+            rate_limit=1,
+            rate_limit_window=60,
+        )
+    )
+
+    with caplog.at_level(logging.WARNING):
+        assert _outcome(app) == "open:False"
+        assert "Rate limit exceeded" not in _messages_of(caplog)
+        assert _outcome(app) == "open:False"
+
+    assert "Rate limit exceeded" in _messages_of(caplog)
+
+
+def test_a_client_off_the_whitelist_is_inspected_on_the_handshake_in_passive_mode(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = _app(
+        _config(
+            whitelist=("10.9.9.9",),
+            whitelist_access_only=False,
+            passive_mode=True,
+            enable_penetration_detection=True,
+        )
+    )
+
+    with caplog.at_level(logging.WARNING):
+        with TestClient(app, client=("127.0.0.1", 40000)) as client:
+            with client.websocket_connect("/ws?q=<script>alert(1)</script>") as socket:
+                assert socket.receive_text() == "False"
+
+    assert "Potential attack detected" in _messages_of(caplog)

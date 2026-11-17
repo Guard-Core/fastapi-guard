@@ -8,7 +8,7 @@ import pytest
 
 _LOOPBACK_NAMES = frozenset({"localhost", "localhost.localdomain"})
 _STACK_FRAMES = 12
-_DEFAULT_REDIS_URL = "redis://localhost:6379"
+_DEFAULT_REDIS_URL = "redis://localhost:6538"
 _DEFAULT_REDIS_PORT = 6379
 
 

@@ -124,7 +124,9 @@ async def test_the_cache_keeps_the_bound_and_evicts_the_oldest(
     matches_per_request: type[_Matches],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("guard.middleware._ROUTE_MATCH_CACHE_SIZE", 2, raising=False)
+    monkeypatch.setattr(
+        "guard._route_resolution._ROUTE_MATCH_CACHE_SIZE", 2, raising=False
+    )
     app, _ = _app(middleware_class)
     client = client_of(app)
     await client.get("/a/warm")

@@ -18,7 +18,7 @@ from guard.middleware import SecurityMiddleware
 from guard.websocket import WS_CLOSE_EMERGENCY_MODE, guard_websocket
 from tests.redis_isolation import suite_redis_prefix
 
-REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
+REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6538")
 UNREACHABLE_REDIS_URL = "redis://127.0.0.1:1/12"
 
 

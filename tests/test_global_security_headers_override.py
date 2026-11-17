@@ -10,7 +10,7 @@ from guard import PureASGISecurityMiddleware, SecurityConfig, SecurityMiddleware
 
 APP_CSP = {"default-src": ["'self'", "https://app.example"]}
 GLOBAL_CSP = {"default-src": ["'self'", "https://global.example"]}
-REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379"
+REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6538"
 
 
 @pytest.fixture(autouse=True)

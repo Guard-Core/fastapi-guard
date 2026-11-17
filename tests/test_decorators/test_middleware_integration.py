@@ -25,7 +25,7 @@ def _guard_state(request: Any) -> Any:
     return cast(Any, StarletteGuardRequest(request).state)
 
 
-REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379"
+REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6538"
 
 
 def _http_scope(

@@ -29,7 +29,7 @@ jobs:
       redis:
         image: redis:8.10.3@sha256:de1068af6f552240dfab67bcc9bfef99bfc60f776bb4580ef077ea4c8c97e848
         ports:
-          - 6379:6379
+          - 6538:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -85,7 +85,7 @@ jobs:
 
       - name: Run the fastapi-guard test suite against guard-core@master
         run: |
-          IPINFO_TOKEN="${IPINFO_TOKEN}" REDIS_URL='redis://localhost:6379' REDIS_PREFIX='test:fastapi_guard:' uv run --no-sync pytest -v --cov=guard --cov-branch
+          IPINFO_TOKEN="${IPINFO_TOKEN}" REDIS_URL='redis://localhost:6538' REDIS_PREFIX='test:fastapi_guard:' uv run --no-sync pytest -v --cov=guard --cov-branch
         env:
           IPINFO_TOKEN: ${{ secrets.IPINFO_TOKEN || 'test_token' }}
 

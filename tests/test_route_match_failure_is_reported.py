@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import BaseRoute, Match
 
-import guard.middleware
+import guard._route_resolution
 from guard import SecurityDecorator
 from guard.asgi import PureASGISecurityMiddleware
 from guard.middleware import SecurityMiddleware
@@ -20,7 +20,7 @@ from guard.middleware import SecurityMiddleware
 
 @pytest.fixture(autouse=True)
 def _fresh_failure_samples() -> None:
-    getattr(guard.middleware, "_route_match_failure_samples", {}).clear()
+    guard._route_resolution._route_match_failure_samples.clear()
 
 
 CLASSES = pytest.mark.parametrize(
