@@ -8,7 +8,7 @@ import redis
 from guard_core.models import SecurityConfig
 
 REDIS_URL = os.getenv("REDIS_URL") or "redis://localhost:6379"
-REDIS_PREFIX = os.getenv("REDIS_PREFIX") or "test:fastapi_guard:"
+REDIS_PREFIX = os.getenv("REDIS_PREFIX") or f"test:fastapi_guard:{os.getpid()}:"
 
 DEFAULT_REDIS_PORT = 6379
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")

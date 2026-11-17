@@ -39,6 +39,11 @@ thread_guard.install()
 
 point_security_config_defaults_at_the_test_redis()
 
+# The example apps read both from the environment at import, so a bare `pytest` run
+# names them here: a real token or prefix in the environment wins.
+os.environ["IPINFO_TOKEN"] = os.getenv("IPINFO_TOKEN") or "test_token"
+os.environ["REDIS_PREFIX"] = REDIS_PREFIX
+
 # CI on fork PRs cannot read secrets, so fall back to a dummy token: the suite
 # refuses all geo and cloud HTTP traffic (`_no_geo_or_cloud_network`) and
 # IPInfoManager only requires a non-empty token at construction.
@@ -47,14 +52,29 @@ IPINFO_TOKEN = os.getenv("IPINFO_TOKEN") or "test_token"
 ADVANCED_APP_DIR = Path(__file__).resolve().parents[1] / "examples" / "advanced_app"
 
 
+# Modules of an earlier import of the example app, kept for the whole session. Their
+# configs must stay alive as they did before this fixture dropped them from
+# sys.modules: guard-core's singletons let go of a config only when another app
+# binds, so a config freed here instead of there would die in the middle of a later
+# test that counts live configs (test_middleware_state_release.py,
+# test_release_app_on_shutdown.py) and shift its count.
+_RETIRED_APP_MODULES: list[object] = []
+
+
+def _retire_the_app_modules() -> None:
+    for loaded in [m for m in sys.modules if m == "app" or m.startswith("app.")]:
+        _RETIRED_APP_MODULES.append(sys.modules.pop(loaded))
+
+
 @pytest.fixture
 def advanced_app_main(monkeypatch: pytest.MonkeyPatch) -> object:
     monkeypatch.setenv(
         "REDIS_URL", os.environ.get("REDIS_URL", "redis://localhost:6379")
     )
     monkeypatch.syspath_prepend(str(ADVANCED_APP_DIR))
-    sys.modules.pop("app", None)
-    sys.modules.pop("app.main", None)
+    # Every module of the app goes, not only app.main: a module left from an earlier
+    # test carries that test's edits to its config.
+    _retire_the_app_modules()
     main = importlib.import_module("app.main")
     monkeypatch.setitem(
         importlib.import_module("app.routes.admin")._ADMIN_ADDED_LOOPBACK,
