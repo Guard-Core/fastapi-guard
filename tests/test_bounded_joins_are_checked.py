@@ -1,5 +1,6 @@
 import ast
-from collections.abc import Iterator
+import functools
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -30,25 +31,25 @@ _STRING_BUILDERS = frozenset(
 
 
 class _Join:
-    def __init__(self, call: ast.Call, receiver: str, in_lambda: bool) -> None:
+    def __init__(
+        self, call: ast.expr, receiver: str, in_lambda: bool, provable: bool = True
+    ) -> None:
         self.call = call
         self.receiver = receiver
         self.in_lambda = in_lambda
+        self.provable = provable
         self.collection: str | None = None
 
 
-def _is_a_thread_or_process_join(node: ast.AST) -> bool:
+def _is_a_thread_or_process_join(node: ast.AST, discarded: bool = True) -> bool:
     """``thread.join(...)``, ``process.join(...)`` or a bare ``queue.join()``; never
     ``", ".join(parts)`` or ``os.pathsep.join(...)``. A join bounded by a name or an
-    expression counts as bounded, whatever the name is."""
+    expression counts as bounded, whatever the name is, when its value is dropped
+    (a thread's join returns None); ``sep.join(parts)`` whose value is used is a
+    string."""
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
         return False
-    if node.func.attr != "join":
-        return False
-    receiver = node.func.value
-    if isinstance(receiver, (ast.Constant, ast.JoinedStr)):
-        return False
-    if ast.unparse(receiver).startswith("os."):
+    if not _names_a_joinable(node.func):
         return False
     if any(k.arg == "timeout" for k in node.keywords):
         return True
@@ -57,16 +58,57 @@ def _is_a_thread_or_process_join(node: ast.AST) -> bool:
     if len(node.args) != 1 or node.keywords:
         return False
     argument = node.args[0]
+    if isinstance(argument, ast.Constant):
+        return isinstance(argument.value, (int, float))
+    if not discarded:
+        return False
     if isinstance(argument, ast.Call) and isinstance(argument.func, ast.Name):
         return argument.func.id not in _STRING_BUILDERS
     return not isinstance(argument, _NOT_A_TIMEOUT)
+
+
+def _names_a_joinable(attribute: ast.Attribute) -> bool:
+    """``<receiver>.join`` where the receiver can be a thread or a process: not a
+    string literal and not an ``os`` path."""
+    receiver = attribute.value
+    return (
+        attribute.attr == "join"
+        and not isinstance(receiver, (ast.Constant, ast.JoinedStr))
+        and not ast.unparse(receiver).startswith("os.")
+    )
+
+
+def _is_a_join_no_statement_can_check(node: ast.Call, discarded: bool) -> bool:
+    """A join written so that no check can be tied to what it joins: a call with
+    more than one argument (``Thread.join(t, 5)``) or an unpacked one
+    (``t.join(*a)``, ``t.join(**kw)``), ``getattr(t, "join")``, or a call as the
+    receiver (``make().join(5)``, a different object from the one
+    ``make().is_alive()`` asks about)."""
+    if isinstance(node.func, ast.Name) and node.func.id == "getattr":
+        return (
+            len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == "join"
+        )
+    if not (isinstance(node.func, ast.Attribute) and _names_a_joinable(node.func)):
+        return False
+    if any(isinstance(a, ast.Starred) for a in node.args) or any(
+        k.arg is None for k in node.keywords
+    ):
+        return True
+    receiver = node.func.value
+    if any(isinstance(inner, ast.Call) for inner in ast.walk(receiver)):
+        return _is_a_thread_or_process_join(node, discarded) or len(node.args) > 1
+    return len(node.args) > 1
 
 
 def _is_unbounded(call: ast.Call) -> bool:
     return not call.args and not call.keywords
 
 
-def _joins_in(node: ast.AST, in_lambda: bool = False) -> Iterator[_Join]:
+def _joins_in(
+    node: ast.AST, in_lambda: bool = False, dropped: frozenset[int] = frozenset()
+) -> Iterator[_Join]:
     """The joins of one statement's own expressions (not of the statements nested in
     it), each with whether a lambda holds it and, for a comprehension, the variable it
     iterates."""
@@ -75,7 +117,7 @@ def _joins_in(node: ast.AST, in_lambda: bool = False) -> Iterator[_Join]:
     comprehensions = (ast.ListComp, ast.SetComp, ast.GeneratorExp)
     if isinstance(node, comprehensions):
         generator = node.generators[0]
-        for found in _joins_in(node.elt, in_lambda):
+        for found in _joins_in(node.elt, in_lambda, dropped):
             if (
                 isinstance(generator.target, ast.Name)
                 and found.receiver == generator.target.id
@@ -83,17 +125,28 @@ def _joins_in(node: ast.AST, in_lambda: bool = False) -> Iterator[_Join]:
                 found.collection = ast.unparse(generator.iter)
             yield found
         for child in (generator.iter, *generator.ifs, *node.generators[1:]):
-            yield from _joins_in(child, in_lambda)
+            yield from _joins_in(child, in_lambda, dropped)
         return
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and _is_a_thread_or_process_join(node)
+    if isinstance(node, ast.Call) and _is_a_join_no_statement_can_check(
+        node, id(node) in dropped
     ):
+        yield _Join(node, ast.unparse(node), in_lambda, provable=False)
+    elif _is_a_thread_or_process_join(node, id(node) in dropped):
+        assert isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
         yield _Join(node, ast.unparse(node.func.value), in_lambda)
+    elif (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.ctx, ast.Load)
+        and _names_a_joinable(node)
+    ):
+        yield _Join(node, ast.unparse(node.value), in_lambda, provable=False)
     for child in ast.iter_child_nodes(node):
-        if not isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
-            yield from _joins_in(child, in_lambda)
+        if isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
+            continue
+        if isinstance(node, ast.Call) and child is node.func:
+            if isinstance(child, ast.Attribute) and _names_a_joinable(child):
+                child = child.value
+        yield from _joins_in(child, in_lambda, dropped)
 
 
 def _blocks(tree: ast.AST) -> Iterator[tuple[ast.AST, list[ast.stmt]]]:
@@ -206,10 +259,10 @@ def _is_a_check(statement: ast.stmt, receiver: str, collection: str | None) -> b
     return False
 
 
-def _disturbs(statement: ast.stmt, receiver: str) -> bool:
+def _disturbs(statement: ast.stmt, names: set[str]) -> bool:
     """A statement between a join and its check that can leave the block (the check
-    is then not reached) or rebinds what was joined."""
-    names = {receiver, _leftmost(receiver)}
+    is then not reached) or rebinds what was joined or the collection it came
+    from."""
     for node in ast.walk(statement):
         if isinstance(node, _LEAVES_THE_BLOCK):
             return True
@@ -224,10 +277,17 @@ def _disturbs(statement: ast.stmt, receiver: str) -> bool:
 def _checked_after(
     block: list[ast.stmt], index: int, receiver: str, collection: str | None
 ) -> bool:
+    names = {receiver, _leftmost(receiver)}
+    if collection is not None:
+        names |= {
+            n.id
+            for n in ast.walk(ast.parse(collection, mode="eval"))
+            if isinstance(n, ast.Name)
+        } | {collection}
     for statement in block[index + 1 :]:
         if _is_a_check(statement, receiver, collection):
             return True
-        if _disturbs(statement, receiver):
+        if _disturbs(statement, names):
             return False
     return False
 
@@ -240,17 +300,78 @@ def _block_holding(parent: ast.AST, child: ast.stmt) -> list[ast.stmt]:
     raise LookupError(ast.unparse(child))
 
 
-def _joins_in_statement(statement: ast.stmt) -> Iterator[_Join]:
+def _dropped_values(
+    statement: ast.stmt, names_read: Callable[[], set[str]]
+) -> frozenset[int]:
+    """The expressions whose value is thrown away: the call of an expression
+    statement, or the element of a comprehension used for its effect, or the call
+    assigned to ``_`` or to a name nothing in the scope reads (a thread's join returns
+    None; a string a program joins is read)."""
+    if isinstance(statement, ast.Assign):
+        target = statement.targets[0] if len(statement.targets) == 1 else None
+        unread = (
+            isinstance(target, ast.Name)
+            and isinstance(statement.value, ast.Call)
+            and (target.id == "_" or target.id not in names_read())
+        )
+        top: ast.expr | None = statement.value if unread else None
+    elif isinstance(statement, ast.Expr):
+        top = statement.value
+    else:
+        top = None
+    if isinstance(top, ast.Await):
+        top = top.value
+    if top is None:
+        return frozenset()
+    dropped = {id(top)}
+    if isinstance(top, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        dropped.add(id(top.elt))
+    return frozenset(dropped)
+
+
+def _joins_in_statement(
+    statement: ast.stmt, names_read: Callable[[], set[str]]
+) -> Iterator[_Join]:
+    dropped = _dropped_values(statement, names_read)
     for child in ast.iter_child_nodes(statement):
         if not isinstance(child, (ast.stmt, ast.ExceptHandler, ast.match_case)):
-            yield from _joins_in(child)
+            yield from _joins_in(child, False, dropped)
 
 
-def _unchecked_joins(source: str) -> list[int]:
+def _names_read_in(owner: ast.AST, parents: dict[int, ast.AST]) -> set[str]:
+    """Names loaded anywhere in the function (or module) that holds the block, where
+    an assigned name is read or never used."""
+    scope = owner
+    while not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Module):
+        scope = parents[id(scope)]
+    return {
+        node.id
+        for node in ast.walk(scope)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+
+
+def _worker_runners(tree: ast.AST) -> set[str]:
+    """Names bound to a ``BoundedWorkers``: its ``join`` fails the test by name
+    when a worker is still running, so a call of it is a checked join."""
+    return {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and getattr(node.value.func, "id", "") == "BoundedWorkers"
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+
+
+def _unchecked_bounded_joins(source: str) -> list[int]:
     """Lines of a join with a timeout whose thread or process is not proven ended
     straight after it (``assert not t.is_alive()``, ``assert p.exitcode is not
     None``, one over the same collection for a loop or comprehension), and of every
     join with no timeout at all or inside a lambda, which no statement can check."""
+    if "join" not in source:
+        return []
     tree = ast.parse(source)
     parents = {
         id(child): node
@@ -258,10 +379,19 @@ def _unchecked_joins(source: str) -> list[int]:
         for child in ast.iter_child_nodes(node)
     }
     lines: set[int] = set()
+    runners = _worker_runners(tree)
     for owner, block in _blocks(tree):
         for index, statement in enumerate(block):
-            for join in _joins_in_statement(statement):
-                if join.in_lambda or _is_unbounded(join.call):
+            for join in _joins_in_statement(
+                statement, functools.partial(_names_read_in, owner, parents)
+            ):
+                if join.receiver in runners:
+                    continue
+                if (
+                    join.in_lambda
+                    or not join.provable
+                    or (isinstance(join.call, ast.Call) and _is_unbounded(join.call))
+                ):
                     lines.add(join.call.lineno)
                 elif not _checked_after(block, index, join.receiver, join.collection):
                     lines.add(join.call.lineno)
@@ -285,12 +415,12 @@ def _offenders() -> tuple[set[str], int]:
     found = {
         f"{path.relative_to(TESTS)}:{line}"
         for path in files
-        for line in _unchecked_joins(path.read_text())
+        for line in _unchecked_bounded_joins(path.read_text())
     }
     return found, len(files)
 
 
-def test_every_join_is_bounded_and_followed_by_a_check_that_it_ended() -> None:
+def test_every_bounded_join_is_followed_by_a_check_that_it_ended() -> None:
     found, count = _offenders()
     assert count > 10
     unlisted = sorted(found - BEST_EFFORT.keys())
@@ -387,12 +517,88 @@ def test_every_best_effort_entry_still_names_an_unchecked_join() -> None:
             "        t.join(timeout=5)\n        assert not t.is_alive()\n",
             [],
         ),
+        ("def f(t):\n    j = t.join\n    j(5)\n    assert not t.is_alive()\n", [2]),
+        (
+            "def f(t):\n    threading.Thread.join(t, 5)\n    assert not t.is_alive()\n",
+            [2],
+        ),
+        (
+            "def f(t):\n    getattr(t, 'join')(5)\n    assert not t.is_alive()\n",
+            [2],
+        ),
+        (
+            "def f(t):\n    functools.partial(t.join, 5)()\n"
+            "    assert not t.is_alive()\n",
+            [2],
+        ),
+        (
+            "def f(t):\n    asyncio"
+            ".to_thread(t.join, 5)\n"
+            "    assert not t.is_alive()\n",
+            [2],
+        ),
+        (
+            "def f(t):\n    to_thread(t.join, 5)\n    assert not t.is_alive()\n",
+            [2],
+        ),
+        (
+            "def f(t, loop):\n    loop.run_in_executor(None, t.join, 5)\n"
+            "    assert not t.is_alive()\n",
+            [2],
+        ),
+        ("def f(stack, server):\n    stack.callback(server.join)\n", [2]),
+        (
+            "def f(mk):\n    mk().join(5)\n    assert not mk().is_alive()\n",
+            [2],
+        ),
+        (
+            "def f(ts):\n    for t in ts:\n        t.join(timeout=5)\n"
+            "    for t in ts:\n        break\n"
+            "    assert not any(t.is_alive() for t in ts)\n",
+            [3],
+        ),
+        (
+            "def f(ts, other):\n    for t in ts:\n        t.join(timeout=5)\n"
+            "    ts = other\n    assert not any(t.is_alive() for t in ts)\n",
+            [3],
+        ),
+        (
+            "def f(ts):\n    for t in ts:\n        t.join(timeout=5)\n"
+            "    if ts:\n        return\n"
+            "    assert not any(t.is_alive() for t in ts)\n",
+            [3],
+        ),
+        (
+            "def f(b, ts):\n    bounded = BoundedWorkers(b)\n    bounded.join(ts)\n",
+            [],
+        ),
+        ("def f(b, ts):\n    b.join(ts)\n", [2]),
+        ("def f(sep, parts):\n    x = sep.join(parts)\n    return x\n", []),
+        ("def f(sep, parts):\n    return sep.join(parts)\n", []),
+        ("def f(t, wait):\n    x = t.join(wait)\n", [2]),
+        ("def f(t, wait):\n    _ = t.join(wait)\n", [2]),
+        ("def f(t, wait):\n    x = t.join(wait)\n    assert not t.is_alive()\n", []),
+        ("def f(t, wait):\n    _ = t.join(wait)\n    assert not t.is_alive()\n", []),
+        (
+            "def f(t, wait):\n    if wait:\n        x = t.join(wait)\n    return x\n",
+            [],
+        ),
+        (
+            "def f(t, wait):\n    if wait:\n        x = t.join(wait)\n    return 1\n",
+            [3],
+        ),
+        ("def f(t):\n    _ = t.join(timeout=5)\n", [2]),
+        ("def f(t):\n    _ = t.join(5)\n", [2]),
+        ("def f(t):\n    t.join(2 * 3)\n", [2]),
+        ("def f(t, s):\n    t.join(s.delay)\n", [2]),
+        ("def f(t, a):\n    t.join(*a)\n    assert not t.is_alive()\n", [2]),
+        ("def f(t, kw):\n    t.join(**kw)\n    assert not t.is_alive()\n", [2]),
         ("def f(parts):\n    return ','.join(parts)\n", []),
         ("def f():\n    return os.pathsep.join(sys.path)\n", []),
         ("def f(parts):\n    return ', '.join(str(p) for p in parts)\n", []),
     ],
 )
-def test_the_scan_flags_a_join_that_is_not_proven_ended(
+def test_the_scan_flags_a_bounded_join_with_no_ended_check(
     source: str, expected: list[int]
 ) -> None:
-    assert _unchecked_joins(source) == expected
+    assert _unchecked_bounded_joins(source) == expected
