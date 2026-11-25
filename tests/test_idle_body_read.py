@@ -155,6 +155,7 @@ def _serve(app: FastAPI) -> Iterator[int]:
     finally:
         server.should_exit = True
         thread.join(timeout=10)
+        assert not thread.is_alive(), thread.name
 
 
 def _echo_app(config: SecurityConfig) -> FastAPI:
