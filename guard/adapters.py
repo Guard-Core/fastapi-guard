@@ -236,9 +236,13 @@ class StarletteGuardResponse:
 
     def _declared_length_within(self, max_bytes: int) -> int | None:
         declared = self._response.headers.get("content-length", "")
-        if declared.isascii() and declared.isdigit() and int(declared) <= max_bytes:
-            return int(declared)
-        return None
+        if not (declared.isascii() and declared.isdigit()):
+            return None
+        try:
+            length = int(declared)
+        except ValueError:  # digits past the integer-string limit: over any cap
+            return None
+        return length if length <= max_bytes else None
 
     async def read_body_prefix(self, max_bytes: int) -> bytes:
         if max_bytes <= 0:
