@@ -189,8 +189,10 @@ def test_lifespans_on_loops_in_two_threads_release_a_shared_config_once_at_the_e
     assert all(event.wait(10) for event in started)
     stop[0].set()
     threads[0].join(10)
+    assert not threads[0].is_alive(), threads[0].name
     assert releases == [] and closes == []
     assert get_state(shared) is not None
     stop[1].set()
     threads[1].join(10)
+    assert not threads[1].is_alive(), threads[1].name
     assert len(releases) == 1 and len(closes) == 1
