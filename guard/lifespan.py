@@ -1,4 +1,3 @@
-import asyncio
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -6,6 +5,10 @@ from typing import TypeVar, overload
 
 from guard_core import release_app
 from guard_core.adapter_support import REDIS_HANDLERS
+from guard_core.core.events._handler_stop_bound import (
+    DEFAULT_HANDLER_STOP_SECONDS,
+    HANDLER_STOP_MARGIN_SECONDS,
+)
 from guard_core.core.initialization import HandlerInitializer
 from guard_core.exceptions import GuardRedisError
 from guard_core.handlers.redis_handler import RedisManager
@@ -153,11 +156,11 @@ _RUNNING_LIFESPANS: dict[int, int] = {}
 _RUNNING_LIFESPANS_LOCK = threading.Lock()
 
 
-# guard-agent's own default for the seconds its stop() spends on the last flush.
-_DEFAULT_AGENT_STOP_SECONDS = 5.0
-# What the rest of the agent's stop (cancelling its loops, closing its transport) may
-# take beyond that flush.
-AGENT_STOP_MARGIN_SECONDS = 1.0
+# The engine's own bound of an agent stop: guard-agent's default for the seconds its
+# stop() spends on the last flush, and what the rest of the stop (cancelling its
+# loops, closing its transport) may take beyond that flush.
+_DEFAULT_AGENT_STOP_SECONDS = DEFAULT_HANDLER_STOP_SECONDS
+AGENT_STOP_MARGIN_SECONDS = HANDLER_STOP_MARGIN_SECONDS
 
 
 # Which warm state's agent each running app holds, by the app's id: an app holds one
@@ -202,24 +205,23 @@ def _initializer_no_running_app_holds(
 async def stop_agent_within_its_deadline(
     middleware: SecurityMiddleware, initializer: HandlerInitializer | None = None
 ) -> None:
-    """Flush and stop the app's agent, once: the engine's stop is a no-op when the
-    agent is already stopped. A stop that outlasts `agent_stop_timeout` plus a margin
-    is abandoned so the shutdown goes on."""
-    deadline = (
-        middleware.config.agent_stop_timeout or _DEFAULT_AGENT_STOP_SECONDS
-    ) + AGENT_STOP_MARGIN_SECONDS
-    try:
-        await asyncio.wait_for(
-            (
-                initializer or middleware.handler_initializer
-            ).shutdown_agent_integrations(),
-            deadline,
-        )
-    except asyncio.TimeoutError:
+    """Flush and stop the agent of a warm state (the middleware's own by default),
+    once: the engine's stop is a no-op when the agent is already stopped. The engine
+    bounds each handler's stop by that handler's own `stop_timeout`, or by
+    `agent_stop_timeout` for a handler with none, plus a margin; a stop that outlasts
+    it is abandoned so the shutdown goes on, and the overrun is logged here."""
+    overruns = await (
+        initializer or middleware.handler_initializer
+    ).shutdown_agent_integrations(
+        report_overruns=False,
+        fallback_seconds=middleware.config.agent_stop_timeout
+        or _DEFAULT_AGENT_STOP_SECONDS,
+    )
+    for overrun in overruns:
         middleware.logger.warning(
             "The guard agent did not finish stopping within %.1f s at shutdown: "
             "the events it still held are dropped",
-            deadline,
+            overrun.seconds,
         )
 
 

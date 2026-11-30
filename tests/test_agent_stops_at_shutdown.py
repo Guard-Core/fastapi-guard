@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
@@ -22,11 +22,17 @@ from guard_core.models import SecurityConfig
 
 from guard._middleware_state import get_state
 from guard.asgi import PureASGISecurityMiddleware
-from guard.lifespan import guard_lifespan
+from guard.lifespan import _find_security_middleware, guard_lifespan
 from guard.middleware import SecurityMiddleware
 from tests.redis_isolation import REDIS_URL
 
 MiddlewareClass = type[SecurityMiddleware] | type[PureASGISecurityMiddleware]
+
+
+def _find_middleware(app: FastAPI) -> SecurityMiddleware:
+    middleware = _find_security_middleware(app)
+    assert middleware is not None
+    return middleware
 
 
 @dataclass
@@ -211,7 +217,7 @@ def test_the_agents_last_redis_delete_comes_before_redis_is_closed(
 
 
 def _failing_stop(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fail(self: HandlerInitializer) -> None:
+    async def fail(self: HandlerInitializer, **_: object) -> None:
         raise RuntimeError("the agent stop failed")
 
     monkeypatch.setattr(HandlerInitializer, "shutdown_agent_integrations", fail)
@@ -244,10 +250,10 @@ def test_a_stop_that_never_returns_does_not_hang_the_shutdown(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    async def hang(self: HandlerInitializer) -> None:
+    async def hang(self: GuardAgentHandler) -> None:
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(HandlerInitializer, "shutdown_agent_integrations", hang)
+    monkeypatch.setattr(GuardAgentHandler, "stop", hang)
     config = _config(stop_timeout=0.05)
     app = _app(config, lifespan=True)
     with caplog.at_level(logging.WARNING):
@@ -255,3 +261,70 @@ def test_a_stop_that_never_returns_does_not_hang_the_shutdown(
             client.get("/")
     assert get_state(config, None, app) is None
     assert "did not finish stopping" in caplog.text
+
+
+def test_a_stop_cut_at_its_bound_is_not_repeated_by_the_middleware_twin(
+    agent_wire: AgentWire,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def hang(self: GuardAgentHandler) -> None:
+        agent_wire.stops += 1
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(GuardAgentHandler, "stop", hang)
+    app = _app(_config(stop_timeout=0.05), lifespan=True)
+    with caplog.at_level(logging.WARNING):
+        with TestClient(app) as client:
+            client.get("/")
+    assert agent_wire.stops == 1
+    assert caplog.text.count("did not finish stopping") == 1
+
+
+def test_an_overrun_is_logged_once_by_the_adapter_not_by_the_engine(
+    agent_wire: AgentWire,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def hang(self: GuardAgentHandler) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(GuardAgentHandler, "stop", hang)
+    config = _config(stop_timeout=0.05)
+    app = _app(config, lifespan=True)
+    with caplog.at_level(logging.WARNING):
+        with TestClient(app) as client:
+            client.get("/")
+            adapter_logger = _find_middleware(app).logger.name
+    lines = [r for r in caplog.records if "did not finish stopping" in r.getMessage()]
+    assert [r.name for r in lines] == [adapter_logger]
+
+
+@pytest.mark.parametrize("middleware", [SecurityMiddleware, PureASGISecurityMiddleware])
+def test_a_handler_without_a_config_is_bound_by_agent_stop_timeout(
+    agent_wire: AgentWire,
+    monkeypatch: pytest.MonkeyPatch,
+    middleware: MiddlewareClass,
+) -> None:
+    bounds: list[float] = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy(awaitable: Awaitable[object], timeout: float | None) -> object:
+        if "NoConfigAgent.stop" not in getattr(awaitable, "__qualname__", ""):
+            return await real_wait_for(awaitable, timeout)
+        assert timeout is not None
+        bounds.append(timeout)
+        return await real_wait_for(awaitable, 0.02)
+
+    class NoConfigAgent:
+        async def stop(self) -> None:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(asyncio, "wait_for", spy)
+    app = _app(_config(stop_timeout=2.0), lifespan=True, middleware=middleware)
+    with TestClient(app) as client:
+        client.get("/")
+        composite = _find_middleware(app).handler_initializer.composite_handler
+        assert composite is not None
+        composite._handlers = [NoConfigAgent()]
+    assert bounds == [3.0]
