@@ -9,7 +9,7 @@ description: OpenTelemetry, Logfire, and event/metric/log muting for FastAPI Gua
 
 FastAPI Guard emits security events and request metrics through a composable telemetry pipeline provided by [guard-core](https://github.com/Guard-Core/guard-core). Events can be muted, metrics can be muted, individual security-check logs can be muted, and exports to OpenTelemetry and Logfire are opt-in.
 
-The middleware installs and tears down the telemetry pipeline automatically - you only set fields on `SecurityConfig`.
+The middleware installs the telemetry pipeline when the app starts and stops it, with the guard agent, when the app shuts down: `guard_lifespan` (or `make_lifespan`) does it when the app's lifespan ends, and an app without one does it when the server sends `lifespan.shutdown.complete`. A server run with `--lifespan off` sends neither, so nothing stops the agent there. You only set fields on `SecurityConfig`.
 
 ## Two-tier model
 

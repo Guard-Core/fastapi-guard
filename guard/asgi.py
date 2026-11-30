@@ -253,12 +253,18 @@ class PureASGISecurityMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
+            owner = scope.get("app")
             send = warm_before_startup_complete(
-                send, lambda: self._engine._warm_on_lifespan_startup(scope.get("app"))
+                send, lambda: self._engine._warm_on_lifespan_startup(owner)
             )
             send = stop_before_shutdown_complete(
-                send, self._engine._stop_agent_on_shutdown
+                send, lambda: self._engine._stop_agent_on_shutdown(owner)
             )
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                self._engine._forget_agent_hold(owner)
+            return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return

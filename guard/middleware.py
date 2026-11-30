@@ -169,21 +169,35 @@ class SecurityMiddleware(_RouteResolution, BaseHTTPMiddleware):
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
+            owner = scope.get("app")
             send = warm_before_startup_complete(
-                send, lambda: self._warm_on_lifespan_startup(scope.get("app"))
+                send, lambda: self._warm_on_lifespan_startup(owner)
             )
-            send = stop_before_shutdown_complete(send, self._stop_agent_on_shutdown)
+            send = stop_before_shutdown_complete(
+                send, lambda: self._stop_agent_on_shutdown(owner)
+            )
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                self._forget_agent_hold(owner)
+            return
         await super().__call__(scope, receive, send)
 
-    async def _stop_agent_on_shutdown(self) -> None:
+    async def _stop_agent_on_shutdown(self, owner: object = None) -> None:
         from guard.lifespan import stop_agent_unless_a_lifespan_holds_it
 
-        await stop_agent_unless_a_lifespan_holds_it(self)
+        await stop_agent_unless_a_lifespan_holds_it(self, owner)
+
+    def _forget_agent_hold(self, owner: object) -> None:
+        from guard.lifespan import forget_agent_hold
+
+        forget_agent_hold(self, owner)
 
     async def _warm_on_lifespan_startup(self, app: object) -> None:
-        from guard.lifespan import _warm_middleware_or_adopt
+        from guard.lifespan import _warm_middleware_or_adopt, hold_agent_of
 
         await _warm_middleware_or_adopt(self, app)
+        hold_agent_of(self, app)
 
     def _is_initialized(self) -> bool:
         return self._initialized
