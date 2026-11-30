@@ -51,7 +51,10 @@ from starlette.responses import StreamingResponse
 from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from guard._lifespan_warm import warm_before_startup_complete
+from guard._lifespan_warm import (
+    stop_before_shutdown_complete,
+    warm_before_startup_complete,
+)
 from guard._response_headers import (
     apply_cors_to_response,
     with_cors_headers,
@@ -252,6 +255,9 @@ class PureASGISecurityMiddleware:
         if scope["type"] == "lifespan":
             send = warm_before_startup_complete(
                 send, lambda: self._engine._warm_on_lifespan_startup(scope.get("app"))
+            )
+            send = stop_before_shutdown_complete(
+                send, self._engine._stop_agent_on_shutdown
             )
         if scope["type"] != "http":
             await self.app(scope, receive, send)

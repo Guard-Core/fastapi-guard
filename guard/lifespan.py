@@ -1,3 +1,4 @@
+import asyncio
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -151,6 +152,39 @@ _RUNNING_LIFESPANS: dict[int, int] = {}
 _RUNNING_LIFESPANS_LOCK = threading.Lock()
 
 
+# guard-agent's own default for the seconds its stop() spends on the last flush.
+_DEFAULT_AGENT_STOP_SECONDS = 5.0
+# What the rest of the agent's stop (cancelling its loops, closing its transport) may
+# take beyond that flush.
+AGENT_STOP_MARGIN_SECONDS = 1.0
+
+
+async def stop_agent_within_its_deadline(middleware: SecurityMiddleware) -> None:
+    """Flush and stop the app's agent, once: the engine's stop is a no-op when the
+    agent is already stopped. A stop that outlasts `agent_stop_timeout` plus a margin
+    is abandoned so the shutdown goes on."""
+    deadline = (
+        middleware.config.agent_stop_timeout or _DEFAULT_AGENT_STOP_SECONDS
+    ) + AGENT_STOP_MARGIN_SECONDS
+    try:
+        await asyncio.wait_for(
+            middleware.handler_initializer.shutdown_agent_integrations(), deadline
+        )
+    except asyncio.TimeoutError:
+        middleware.logger.warning(
+            "The guard agent did not finish stopping within %.1f s at shutdown: "
+            "the events it still held are dropped",
+            deadline,
+        )
+
+
+async def stop_agent_unless_a_lifespan_holds_it(middleware: SecurityMiddleware) -> None:
+    with _RUNNING_LIFESPANS_LOCK:
+        held = id(middleware.config) in _RUNNING_LIFESPANS
+    if not held:
+        await stop_agent_within_its_deadline(middleware)
+
+
 def _enter_lifespan_of(config: SecurityConfig | None) -> None:
     if config is not None:
         with _RUNNING_LIFESPANS_LOCK:
@@ -176,6 +210,7 @@ async def _guarded_app_lifetime(app: object) -> AsyncIterator[None]:
     release it only when the last of them stops."""
     config = _find_security_config(app)
     _enter_lifespan_of(config)
+    middleware: SecurityMiddleware | None = None
     try:
         middleware = _find_security_middleware(app)
         if middleware is not None:
@@ -184,9 +219,13 @@ async def _guarded_app_lifetime(app: object) -> AsyncIterator[None]:
     finally:
         if _is_last_lifespan_of(config):
             try:
-                await _release_redis_hold(app)
+                if middleware is not None:
+                    await stop_agent_within_its_deadline(middleware)
             finally:
-                _release_the_app(app)
+                try:
+                    await _release_redis_hold(app)
+                finally:
+                    _release_the_app(app)
 
 
 @asynccontextmanager

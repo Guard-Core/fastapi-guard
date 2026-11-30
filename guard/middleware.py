@@ -51,7 +51,10 @@ from guard._initialization import (
     register_state_of,
     warn_if_eager_init_not_honored,
 )
-from guard._lifespan_warm import warm_before_startup_complete
+from guard._lifespan_warm import (
+    stop_before_shutdown_complete,
+    warm_before_startup_complete,
+)
 from guard._response_headers import apply_cors_to_response
 from guard._route_gate_host import (
     hold_route_gate_host,
@@ -169,7 +172,13 @@ class SecurityMiddleware(_RouteResolution, BaseHTTPMiddleware):
             send = warm_before_startup_complete(
                 send, lambda: self._warm_on_lifespan_startup(scope.get("app"))
             )
+            send = stop_before_shutdown_complete(send, self._stop_agent_on_shutdown)
         await super().__call__(scope, receive, send)
+
+    async def _stop_agent_on_shutdown(self) -> None:
+        from guard.lifespan import stop_agent_unless_a_lifespan_holds_it
+
+        await stop_agent_unless_a_lifespan_holds_it(self)
 
     async def _warm_on_lifespan_startup(self, app: object) -> None:
         from guard.lifespan import _warm_middleware_or_adopt
