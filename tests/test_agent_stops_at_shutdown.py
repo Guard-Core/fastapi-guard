@@ -8,6 +8,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -299,7 +300,9 @@ def test_an_overrun_is_logged_once_by_the_adapter_not_by_the_engine(
             client.get("/")
             adapter_logger = _find_middleware(app).logger.name
     lines = [r for r in caplog.records if "did not finish stopping" in r.getMessage()]
-    assert [r.name for r in lines] == [adapter_logger]
+    assert [(r.name, Path(r.pathname).name) for r in lines] == [
+        (adapter_logger, "lifespan.py")
+    ]
 
 
 @pytest.mark.parametrize("middleware", [SecurityMiddleware, PureASGISecurityMiddleware])
