@@ -3,6 +3,7 @@ lifespan startup, with no guard_lifespan wiring and no opt-out field."""
 
 import asyncio
 import socket
+import statistics
 import time
 import uuid
 from collections.abc import AsyncIterator, MutableMapping
@@ -31,6 +32,7 @@ CLASSES = pytest.mark.parametrize(
     ids=["classic", "pure"],
 )
 CLIENT = ("203.0.113.9", 4321)
+HUNG_REDIS_TIMEOUT = 2.0
 
 
 def _config(url: str = REDIS_URL, **overrides: Any) -> SecurityConfig:
@@ -209,28 +211,45 @@ async def test_redis_refused_startup_completes_when_failing_closed(
             assert (await client.get("/ping")).status_code == 503
 
 
-async def _slowest_of_twenty(client: AsyncClient) -> float:
-    slowest = 0.0
+async def _twenty_requests(client: AsyncClient) -> tuple[list[float], list[float]]:
+    waited: list[float] = []
+    worked: list[float] = []
     for _ in range(20):
-        begun = time.monotonic()
+        begun, started_working = time.monotonic(), time.thread_time()
         assert (await client.get("/ping")).status_code == 200
-        slowest = max(slowest, time.monotonic() - begun)
-    return slowest
+        waited.append(time.monotonic() - begun)
+        worked.append(time.thread_time() - started_working)
+    return waited, worked
 
 
 @CLASSES
 async def test_redis_hung_startup_completes_and_no_later_request_is_slow(
     middleware_class: type,
 ) -> None:
+    # The first request after the hung startup must not wait on the Redis that never
+    # answers: it is bounded by half the timeout the test sets, which no host stall
+    # reaches (the stalls measured were tens of milliseconds) and a wait on the Redis
+    # connect always reaches. The twenty requests are then held to the unloaded
+    # control: a request that waits every time raises the median wall time, and the
+    # work of a first call raises the most CPU time of one request, while a host that
+    # deschedules the test process lengthens one wall time and no CPU time.
     async with _hung_redis() as url:
-        config = _config(url, redis_fail_open=True)
+        config = _config(
+            url,
+            redis_fail_open=True,
+            redis_socket_connect_timeout=HUNG_REDIS_TIMEOUT,
+            redis_socket_timeout=HUNG_REDIS_TIMEOUT,
+        )
         app = _app(middleware_class, config)
         control = _app(middleware_class, _config(enable_redis=False))
         async with started(control), _client(control) as control_client:
-            unloaded = await _slowest_of_twenty(control_client)
+            unloaded_wait, unloaded_work = await _twenty_requests(control_client)
         async with started(app):
             async with _client(app) as client:
-                assert await _slowest_of_twenty(client) < unloaded * 10
+                waited, worked = await _twenty_requests(client)
+        assert waited[0] < HUNG_REDIS_TIMEOUT / 2
+        assert statistics.median(waited) < statistics.median(unloaded_wait) * 10
+        assert max(worked) < max(unloaded_work) * 10
 
 
 @CLASSES
