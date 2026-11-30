@@ -8,6 +8,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from typing import cast
 
 import pytest
 from fastapi import FastAPI
@@ -19,6 +20,7 @@ from guard_agent.transport import HTTPTransport
 from guard_core.core.initialization.handler_initializer import HandlerInitializer
 from guard_core.handlers.redis_handler import RedisManager
 from guard_core.models import SecurityConfig
+from guard_core.protocols.agent_protocol import AgentHandlerProtocol
 
 from guard._middleware_state import get_state
 from guard.asgi import PureASGISecurityMiddleware
@@ -326,5 +328,5 @@ def test_a_handler_without_a_config_is_bound_by_agent_stop_timeout(
         client.get("/")
         composite = _find_middleware(app).handler_initializer.composite_handler
         assert composite is not None
-        composite._handlers = [NoConfigAgent()]
+        composite._handlers = [cast(AgentHandlerProtocol, NoConfigAgent())]
     assert bounds == [3.0]
