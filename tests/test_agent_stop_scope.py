@@ -4,8 +4,6 @@ not by the last app of the config, and not twice on the timeout path
 
 from __future__ import annotations
 
-import asyncio
-import logging
 import os
 from collections import Counter
 from collections.abc import Iterator
