@@ -226,10 +226,11 @@ async def _twenty_requests(client: AsyncClient) -> tuple[list[float], list[float
 async def test_redis_hung_startup_completes_and_no_later_request_is_slow(
     middleware_class: type,
 ) -> None:
-    # The first request after the hung startup must not wait on the Redis that never
-    # answers: it is bounded by half the timeout the test sets, which no host stall
-    # reaches (the stalls measured were tens of milliseconds) and a wait on the Redis
-    # connect always reaches. The twenty requests are then held to the unloaded
+    # No request after the hung startup may wait on the Redis that never answers: the
+    # first and the slowest of the twenty are each bounded by half the timeout the
+    # test sets, which no host stall reaches (the stalls measured were tens of
+    # milliseconds) and a wait on the Redis connect always reaches. The twenty
+    # requests are then held to the unloaded
     # control: a request that waits every time raises the median wall time, and the
     # work of a first call raises the most CPU time of one request, while a host that
     # deschedules the test process lengthens one wall time and no CPU time.
@@ -248,6 +249,7 @@ async def test_redis_hung_startup_completes_and_no_later_request_is_slow(
             async with _client(app) as client:
                 waited, worked = await _twenty_requests(client)
         assert waited[0] < HUNG_REDIS_TIMEOUT / 2
+        assert max(waited) < HUNG_REDIS_TIMEOUT / 2
         assert statistics.median(waited) < statistics.median(unloaded_wait) * 10
         assert max(worked) < max(unloaded_work) * 10
 
