@@ -6,6 +6,7 @@ from typing import TypeVar, overload
 
 from guard_core import release_app
 from guard_core.adapter_support import REDIS_HANDLERS
+from guard_core.core.initialization import HandlerInitializer
 from guard_core.exceptions import GuardRedisError
 from guard_core.handlers.redis_handler import RedisManager
 from guard_core.models import SecurityConfig
@@ -159,7 +160,48 @@ _DEFAULT_AGENT_STOP_SECONDS = 5.0
 AGENT_STOP_MARGIN_SECONDS = 1.0
 
 
-async def stop_agent_within_its_deadline(middleware: SecurityMiddleware) -> None:
+# Which warm state's agent each running app holds, by the app's id: an app holds one
+# from its warm start to its stop (its lifespan ending or its shutdown.complete). The
+# agent is stopped by the last app holding it, not by the last app of the config:
+# apps on one config with different decorators hold different warm states.
+_AGENT_HOLDS: dict[int, HandlerInitializer] = {}
+
+
+def _holder_id(middleware: SecurityMiddleware, owner: object | None) -> int:
+    return id(owner if owner is not None else middleware)
+
+
+def hold_agent_of(middleware: SecurityMiddleware, owner: object | None) -> None:
+    with _RUNNING_LIFESPANS_LOCK:
+        _AGENT_HOLDS[_holder_id(middleware, owner)] = middleware.handler_initializer
+
+
+def forget_agent_hold(middleware: SecurityMiddleware, owner: object | None) -> None:
+    with _RUNNING_LIFESPANS_LOCK:
+        _AGENT_HOLDS.pop(_holder_id(middleware, owner), None)
+
+
+def _initializer_no_running_app_holds(
+    middleware: SecurityMiddleware, owner: object | None
+) -> HandlerInitializer | None:
+    """Drop the owner's hold. The warm state it held, or None when another running
+    app holds that warm state or one that shares its agent handler, which that app
+    still needs (guard-agent's handler is one object per process)."""
+    with _RUNNING_LIFESPANS_LOCK:
+        held = (
+            _AGENT_HOLDS.pop(_holder_id(middleware, owner), None)
+            or middleware.handler_initializer
+        )
+        agent = held.agent_handler
+        for other in _AGENT_HOLDS.values():
+            if other is held or (agent is not None and other.agent_handler is agent):
+                return None
+    return held
+
+
+async def stop_agent_within_its_deadline(
+    middleware: SecurityMiddleware, initializer: HandlerInitializer | None = None
+) -> None:
     """Flush and stop the app's agent, once: the engine's stop is a no-op when the
     agent is already stopped. A stop that outlasts `agent_stop_timeout` plus a margin
     is abandoned so the shutdown goes on."""
@@ -168,7 +210,10 @@ async def stop_agent_within_its_deadline(middleware: SecurityMiddleware) -> None
     ) + AGENT_STOP_MARGIN_SECONDS
     try:
         await asyncio.wait_for(
-            middleware.handler_initializer.shutdown_agent_integrations(), deadline
+            (
+                initializer or middleware.handler_initializer
+            ).shutdown_agent_integrations(),
+            deadline,
         )
     except asyncio.TimeoutError:
         middleware.logger.warning(
@@ -178,11 +223,14 @@ async def stop_agent_within_its_deadline(middleware: SecurityMiddleware) -> None
         )
 
 
-async def stop_agent_unless_a_lifespan_holds_it(middleware: SecurityMiddleware) -> None:
-    with _RUNNING_LIFESPANS_LOCK:
-        held = id(middleware.config) in _RUNNING_LIFESPANS
-    if not held:
-        await stop_agent_within_its_deadline(middleware)
+async def stop_agent_unless_a_lifespan_holds_it(
+    middleware: SecurityMiddleware, owner: object | None = None
+) -> None:
+    """Flush and stop the agent of the warm state the owner held, once, unless
+    another running app still holds it. A stopped agent is not stopped again."""
+    initializer = _initializer_no_running_app_holds(middleware, owner)
+    if initializer is not None:
+        await stop_agent_within_its_deadline(middleware, initializer)
 
 
 def _enter_lifespan_of(config: SecurityConfig | None) -> None:
@@ -214,14 +262,17 @@ async def _guarded_app_lifetime(app: object) -> AsyncIterator[None]:
     try:
         middleware = _find_security_middleware(app)
         if middleware is not None:
-            await _warm_middleware_or_adopt(middleware, app)
+            try:
+                await _warm_middleware_or_adopt(middleware, app)
+            finally:
+                hold_agent_of(middleware, app)
         yield
     finally:
-        if _is_last_lifespan_of(config):
-            try:
-                if middleware is not None:
-                    await stop_agent_within_its_deadline(middleware)
-            finally:
+        try:
+            if middleware is not None:
+                await stop_agent_unless_a_lifespan_holds_it(middleware, app)
+        finally:
+            if _is_last_lifespan_of(config):
                 try:
                     await _release_redis_hold(app)
                 finally:
