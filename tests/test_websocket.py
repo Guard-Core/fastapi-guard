@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from guard_core.core.events import SecurityEventBus
 from guard_core.exceptions import GuardRedisError
 from guard_core.handlers import ratelimit_handler as ratelimit_handler_module
-from guard_core.handlers.ipban_handler import ip_ban_manager
+from guard_core.handlers.ipban_handler import IPBanManager, ip_ban_manager
 from guard_core.handlers.ipinfo_handler import IPInfoManager
 from guard_core.handlers.ratelimit_handler import RateLimitManager
 from guard_core.handlers.redis_handler import RedisManager
@@ -259,7 +259,7 @@ async def _raise_rate_limit_redis_error(*args: Any, **kwargs: Any) -> bool:
 def test_guard_websocket_skips_ip_ban_check_when_redis_fail_open(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(ip_ban_manager, "is_ip_banned", _raise_ip_ban_redis_error)
+    monkeypatch.setattr(IPBanManager, "is_ip_banned", _raise_ip_ban_redis_error)
     config = SecurityConfig(
         enable_redis=False,
         enable_penetration_detection=False,
@@ -281,7 +281,7 @@ def test_guard_websocket_skips_ip_ban_check_when_redis_fail_open(
 def test_guard_websocket_closes_with_1013_when_ip_ban_check_fails_secure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(ip_ban_manager, "is_ip_banned", _raise_ip_ban_redis_error)
+    monkeypatch.setattr(IPBanManager, "is_ip_banned", _raise_ip_ban_redis_error)
     config = SecurityConfig(
         enable_redis=False,
         enable_penetration_detection=False,
@@ -302,7 +302,7 @@ def test_guard_websocket_closes_with_1013_when_ip_ban_check_fails_secure(
 def test_guard_websocket_skips_ip_ban_check_when_not_fail_secure(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(ip_ban_manager, "is_ip_banned", _raise_ip_ban_redis_error)
+    monkeypatch.setattr(IPBanManager, "is_ip_banned", _raise_ip_ban_redis_error)
     config = SecurityConfig(
         enable_redis=False,
         enable_penetration_detection=False,
@@ -1321,3 +1321,7 @@ def test_shared_suspicious_counts_are_none_for_a_state_without_pipeline() -> Non
     )
 
     assert websocket_module._resolve_shared_suspicious_counts(FastAPI(), config) is None
+
+
+def test_the_shared_manager_keeps_no_patched_is_ip_banned() -> None:
+    assert "is_ip_banned" not in vars(ip_ban_manager)

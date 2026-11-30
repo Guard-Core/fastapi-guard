@@ -5,7 +5,7 @@ import pytest
 from fastapi import Depends, FastAPI, WebSocket
 from fastapi.testclient import TestClient
 from guard_core.exceptions import GuardRedisError
-from guard_core.handlers.ipban_handler import ip_ban_manager
+from guard_core.handlers.ipban_handler import IPBanManager, ip_ban_manager
 from guard_core.models import SecurityConfig
 from starlette.websockets import WebSocketDisconnect
 
@@ -91,7 +91,7 @@ def _warm_outage_config(passive_mode: bool) -> SecurityConfig:
 def test_passive_warm_outage_admits_the_websocket_and_logs(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(ip_ban_manager, "is_ip_banned", _raise_redis_error)
+    monkeypatch.setattr(IPBanManager, "is_ip_banned", _raise_redis_error)
 
     with caplog.at_level(logging.WARNING):
         with TestClient(
@@ -109,7 +109,7 @@ def test_passive_warm_outage_admits_the_websocket_and_logs(
 def test_not_passive_warm_outage_keeps_close_1013(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(ip_ban_manager, "is_ip_banned", _raise_redis_error)
+    monkeypatch.setattr(IPBanManager, "is_ip_banned", _raise_redis_error)
 
     with TestClient(
         _app(_warm_outage_config(passive_mode=False)), client=("127.0.0.1", 12345)
@@ -119,3 +119,7 @@ def test_not_passive_warm_outage_keeps_close_1013(
                 pass
 
     assert exc_info.value.code == WS_CLOSE_SECURITY_CHECK_FAILED.code
+
+
+def test_the_shared_manager_keeps_no_patched_is_ip_banned() -> None:
+    assert "is_ip_banned" not in vars(ip_ban_manager)
