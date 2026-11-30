@@ -2,13 +2,14 @@
 lifespan startup, with no guard_lifespan wiring and no opt-out field."""
 
 import asyncio
+import gc
 import socket
 import statistics
 import time
 import uuid
 from collections.abc import AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager, suppress
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 from fastapi import FastAPI
@@ -211,15 +212,35 @@ async def test_redis_refused_startup_completes_when_failing_closed(
             assert (await client.get("/ping")).status_code == 503
 
 
-async def _twenty_requests(client: AsyncClient) -> tuple[list[float], list[float]]:
+class Measured(NamedTuple):
+    waited: list[float]
+    worked: list[float]
+    collections: int
+
+
+def _collections_so_far() -> int:
+    return sum(generation["collections"] for generation in gc.get_stats())
+
+
+async def _twenty_requests(client: AsyncClient) -> Measured:
+    # The heap the test built before the loop is moved out of the collector's reach
+    # (collected, then frozen), so a pass inside a request costs what the requests
+    # allocate and not the whole suite's heap; the collector stays on, and the passes
+    # the twenty requests cause are counted.
     waited: list[float] = []
     worked: list[float] = []
-    for _ in range(20):
-        begun, started_working = time.monotonic(), time.thread_time()
-        assert (await client.get("/ping")).status_code == 200
-        waited.append(time.monotonic() - begun)
-        worked.append(time.thread_time() - started_working)
-    return waited, worked
+    gc.collect()
+    gc.freeze()
+    collections_before = _collections_so_far()
+    try:
+        for _ in range(20):
+            begun, started_working = time.monotonic(), time.thread_time()
+            assert (await client.get("/ping")).status_code == 200
+            waited.append(time.monotonic() - begun)
+            worked.append(time.thread_time() - started_working)
+    finally:
+        gc.unfreeze()
+    return Measured(waited, worked, _collections_so_far() - collections_before)
 
 
 @CLASSES
@@ -230,10 +251,11 @@ async def test_redis_hung_startup_completes_and_no_later_request_is_slow(
     # first and the slowest of the twenty are each bounded by half the timeout the
     # test sets, which no host stall reaches (the stalls measured were tens of
     # milliseconds) and a wait on the Redis connect always reaches. The twenty
-    # requests are then held to the unloaded
-    # control: a request that waits every time raises the median wall time, and the
-    # work of a first call raises the most CPU time of one request, while a host that
-    # deschedules the test process lengthens one wall time and no CPU time.
+    # requests are then held to the unloaded control: the collector passes they cause
+    # (a request that allocates containers on every call), a request that waits every
+    # time raises the median wall time, and the work of a first call raises the most
+    # CPU time of one request, while a host that deschedules the test process
+    # lengthens one wall time and no CPU time.
     async with _hung_redis() as url:
         config = _config(
             url,
@@ -244,14 +266,17 @@ async def test_redis_hung_startup_completes_and_no_later_request_is_slow(
         app = _app(middleware_class, config)
         control = _app(middleware_class, _config(enable_redis=False))
         async with started(control), _client(control) as control_client:
-            unloaded_wait, unloaded_work = await _twenty_requests(control_client)
+            control_run = await _twenty_requests(control_client)
         async with started(app):
             async with _client(app) as client:
-                waited, worked = await _twenty_requests(client)
-        assert waited[0] < HUNG_REDIS_TIMEOUT / 2
-        assert max(waited) < HUNG_REDIS_TIMEOUT / 2
-        assert statistics.median(waited) < statistics.median(unloaded_wait) * 10
-        assert max(worked) < max(unloaded_work) * 10
+                hung_run = await _twenty_requests(client)
+        assert hung_run.waited[0] < HUNG_REDIS_TIMEOUT / 2
+        assert max(hung_run.waited) < HUNG_REDIS_TIMEOUT / 2
+        assert hung_run.collections <= control_run.collections * 3 + 2
+        assert statistics.median(hung_run.waited) < (
+            statistics.median(control_run.waited) * 10
+        )
+        assert max(hung_run.worked) < max(control_run.worked) * 10
 
 
 @CLASSES
