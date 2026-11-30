@@ -35,7 +35,9 @@ async def test_guard_lifespan_initializes_and_marks(
     middleware.config = SecurityConfig(enable_redis=False)
     middleware.initialize = AsyncMock()
     middleware.mark_initialized = MagicMock()
-    middleware.handler_initializer = MagicMock(composite_handler=None)
+    middleware.handler_initializer = MagicMock(
+        composite_handler=None, shutdown_agent_integrations=AsyncMock()
+    )
     middleware.security_pipeline = MagicMock()
     middleware.event_bus = MagicMock()
     middleware.metrics_collector = MagicMock()
@@ -92,7 +94,9 @@ async def test_make_lifespan_initializes_then_runs_existing() -> None:
     middleware.config = SecurityConfig(enable_redis=False)
     middleware.initialize = AsyncMock()
     middleware.mark_initialized = MagicMock()
-    middleware.handler_initializer = MagicMock(composite_handler=None)
+    middleware.handler_initializer = MagicMock(
+        composite_handler=None, shutdown_agent_integrations=AsyncMock()
+    )
     middleware.security_pipeline = MagicMock()
     middleware.event_bus = MagicMock()
     middleware.metrics_collector = MagicMock()
@@ -121,7 +125,9 @@ async def test_make_lifespan_no_existing_lifespan() -> None:
     middleware.config = SecurityConfig(enable_redis=False)
     middleware.initialize = AsyncMock()
     middleware.mark_initialized = MagicMock()
-    middleware.handler_initializer = MagicMock(composite_handler=None)
+    middleware.handler_initializer = MagicMock(
+        composite_handler=None, shutdown_agent_integrations=AsyncMock()
+    )
     middleware.security_pipeline = MagicMock()
     middleware.event_bus = MagicMock()
     middleware.metrics_collector = MagicMock()
