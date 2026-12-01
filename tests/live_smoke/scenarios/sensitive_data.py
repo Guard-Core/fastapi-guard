@@ -6,7 +6,12 @@ import httpx
 from tests.live_smoke.driver import ScenarioContext, wait_until
 from tests.live_smoke.registry import scenario
 
+# The scenario proves that a secret is masked in the lines that show a value, so it
+# switches the three value displays on (guard-core 5.0.0 omits them by default).
 CONFIG = {
+    "log_query_values": True,
+    "log_header_values": True,
+    "log_matched_values": True,
     "log_sensitive_headers": ["x-internal-token"],
     "log_sensitive_params": ["sig"],
     "log_sensitive_body_fields": ["ssn"],
@@ -144,6 +149,9 @@ def _assert_no_secret_in_telemetry(ctx: ScenarioContext) -> None:
         "log_sensitive_headers",
         "log_sensitive_params",
         "log_sensitive_body_fields",
+        "log_query_values",
+        "log_header_values",
+        "log_matched_values",
     },
     config=CONFIG,
 )
