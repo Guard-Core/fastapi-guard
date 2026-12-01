@@ -379,3 +379,25 @@ def strict_unscoped_log_helpers() -> Iterator[None]:
     previous = _parked_records.raise_on_unscoped_log_helpers(True)
     yield
     _parked_records.raise_on_unscoped_log_helpers(previous)
+
+
+@pytest.fixture
+def fallbacks_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The three fallbacks of guard-core's log helpers answer as if no config were
+    alive: a line that a config is passed to still follows it, a line that depends
+    on a fallback shows the defaults."""
+    from guard_core._utils import log_privacy
+
+    monkeypatch.setattr(log_privacy, "_strictest_live_mode", lambda: "full")
+    monkeypatch.setattr(
+        log_privacy, "_unscoped_privacy", lambda: log_privacy.DEFAULT_LOG_PRIVACY
+    )
+    monkeypatch.setattr(log_privacy, "_every_live_config_shows", lambda name: False)
+
+
+@pytest.fixture(params=["fallbacks on", "fallbacks off"])
+def both_fallback_states(request: pytest.FixtureRequest) -> str:
+    """Runs the test twice: with the fallbacks and with all three disabled."""
+    if request.param == "fallbacks off":
+        request.getfixturevalue("fallbacks_disabled")
+    return str(request.param)

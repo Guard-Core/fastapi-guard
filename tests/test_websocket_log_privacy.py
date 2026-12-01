@@ -85,6 +85,7 @@ def _handshake_log(
     config: SecurityConfig,
     peer: str,
     chain: str | None,
+    agent: str = "probe",
 ) -> str:
     app = FastAPI()
     app.add_middleware(SecurityMiddleware, config=config)
@@ -94,7 +95,7 @@ def _handshake_log(
         await websocket.accept()
         await websocket.close()
 
-    headers = {"User-Agent": "probe"}
+    headers = {"User-Agent": agent}
     if chain:
         headers["X-Forwarded-For"] = chain
     caplog.clear()
@@ -108,6 +109,7 @@ def _handshake_log(
     return "\n".join(r.getMessage() + " " + repr(r.__dict__) for r in caplog.records)
 
 
+@pytest.mark.usefixtures("both_fallback_states")
 @pytest.mark.parametrize("mode", ["truncate", "hash"])
 @pytest.mark.parametrize(("name", "fields", "peer", "chain", "phrase"), _CASES)
 def test_a_websocket_handshake_logs_no_full_address_under_truncate_or_hash(
@@ -131,3 +133,16 @@ def test_the_handshake_shows_the_embedded_address_in_full_at_the_defaults(
     said = _handshake_log(caplog, _config("full"), NAT64_CLIENT, None)
 
     assert "embeds the non-global IPv4 address 10.0.0.1" in said
+
+
+@pytest.mark.usefixtures("both_fallback_states")
+@pytest.mark.parametrize("mode", ["truncate", "hash"])
+@pytest.mark.parametrize("peer", ["203.0.113.77", "2001:db8:1:2:3:4:5:6"])
+def test_the_deny_line_of_a_refused_handshake_shows_no_full_address(
+    caplog: pytest.LogCaptureFixture, mode: str, peer: str
+) -> None:
+    config = _config(mode, blocked_user_agents=["evilbot"])
+    said = _handshake_log(caplog, config, peer, None, agent="evilbot")
+
+    assert "Suspicious activity detected from" in said, "the deny line was not logged"
+    assert peer not in said
