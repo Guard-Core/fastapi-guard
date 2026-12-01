@@ -99,13 +99,15 @@ def _handshake_log(
     if chain:
         headers["X-Forwarded-For"] = chain
     caplog.clear()
+    # no ``with``: the lifespan is not run, which is how the handshake reaches the
+    # checks before the app has bound a scope (the critic's reproduction)
+    client = TestClient(app, client=(peer, 5000))
     with caplog.at_level(logging.DEBUG):
-        with TestClient(app, client=(peer, 5000)) as client:
-            try:
-                with client.websocket_connect("/ws", headers=headers):
-                    pass
-            except Exception as error:
-                assert type(error).__name__ in {"WebSocketDisconnect"}
+        try:
+            with client.websocket_connect("/ws", headers=headers):
+                pass
+        except Exception as error:
+            assert type(error).__name__ in {"WebSocketDisconnect"}
     return "\n".join(r.getMessage() + " " + repr(r.__dict__) for r in caplog.records)
 
 
@@ -141,8 +143,8 @@ def test_the_handshake_shows_the_embedded_address_in_full_at_the_defaults(
 def test_the_deny_line_of_a_refused_handshake_shows_no_full_address(
     caplog: pytest.LogCaptureFixture, mode: str, peer: str
 ) -> None:
-    config = _config(mode, blocked_user_agents=["evilbot"])
-    said = _handshake_log(caplog, config, peer, None, agent="evilbot")
+    config = _config(mode, blacklist=[peer])
+    said = _handshake_log(caplog, config, peer, None)
 
     assert "Suspicious activity detected from" in said, "the deny line was not logged"
     assert peer not in said
