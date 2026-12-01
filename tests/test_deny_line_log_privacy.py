@@ -2,12 +2,15 @@
 without the fallbacks of guard-core's log helpers: the engine passes the config to
 the helper, so the line does not depend on a scope or on the other configs alive.
 The middleware holds the app scope on its request path, and so does the engine's
-check pipeline, so a second pin drops both (the adapter's ``hold_app_scope`` made a
-no-op in both of its modules and the pipeline made to keep the scope it finds, the
-fallbacks off) and a third pins that the adapter does hold the scope at the deny
-line (the pipeline's own hold made to keep what the adapter set)."""
+check pipeline, so a second pin drops both (the hold of the middleware under test
+made a no-op in its own module, and only that one, and the pipeline made to keep the
+scope it finds, the fallbacks off) and a third pins that the adapter does hold the
+scope at the deny line (the pipeline's own hold made to keep what the adapter set).
+Each runs on the two middlewares that hold it: ``SecurityMiddleware``
+(guard/middleware.py) and ``PureASGISecurityMiddleware`` (guard/asgi.py)."""
 
 import logging
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -17,10 +20,16 @@ from guard_core.core.checks.pipeline import SecurityCheckPipeline
 from guard_core.models import SecurityConfig
 from guard_core.testing import offline_data_settings
 
+from guard.asgi import PureASGISecurityMiddleware
 from guard.middleware import SecurityMiddleware
 
 CLIENT = "203.0.113.77"
 SECRET = "deny-line-secret-for-the-hash-mode"
+_MIDDLEWARES: dict[str, Any] = {
+    "middleware": SecurityMiddleware,
+    "asgi": PureASGISecurityMiddleware,
+}
+_HOLDS = {"middleware": "guard.middleware", "asgi": "guard.asgi"}
 
 
 class _SeesTheScope(logging.Filter):
@@ -44,7 +53,7 @@ def pipeline_keeps_the_scope_it_finds(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _refuse(
-    caplog: pytest.LogCaptureFixture, mode: str
+    caplog: pytest.LogCaptureFixture, mode: str, kind: str = "middleware"
 ) -> tuple[int, list[str], list[bool]]:
     config = SecurityConfig.model_validate(
         {
@@ -61,7 +70,7 @@ def _refuse(
         }
     )
     app = FastAPI()
-    app.add_middleware(SecurityMiddleware, config=config)
+    app.add_middleware(_MIDDLEWARES[kind], config=config)
 
     @app.get("/")
     async def index() -> dict[str, str]:
@@ -84,11 +93,12 @@ def _refuse(
 
 
 @pytest.mark.usefixtures("both_fallback_states")
+@pytest.mark.parametrize("kind", sorted(_MIDDLEWARES))
 @pytest.mark.parametrize("mode", ["truncate", "hash"])
 def test_the_deny_line_of_a_refused_request_shows_no_full_address(
-    caplog: pytest.LogCaptureFixture, mode: str
+    caplog: pytest.LogCaptureFixture, mode: str, kind: str
 ) -> None:
-    status, deny, _ = _refuse(caplog, mode)
+    status, deny, _ = _refuse(caplog, mode, kind)
 
     assert status == 403
     assert deny, "the deny line was not logged"
@@ -96,13 +106,16 @@ def test_the_deny_line_of_a_refused_request_shows_no_full_address(
 
 
 @pytest.mark.usefixtures("fallbacks_disabled", "pipeline_keeps_the_scope_it_finds")
+@pytest.mark.parametrize("kind", sorted(_MIDDLEWARES))
 @pytest.mark.parametrize("mode", ["truncate", "hash"])
 def test_the_deny_line_follows_the_config_with_the_scope_dropped(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, mode: str
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    kind: str,
 ) -> None:
-    monkeypatch.setattr("guard.middleware.hold_app_scope", lambda config: None)
-    monkeypatch.setattr("guard.asgi.hold_app_scope", lambda config: None)
-    status, deny, held = _refuse(caplog, mode)
+    monkeypatch.setattr(f"{_HOLDS[kind]}.hold_app_scope", lambda config: None)
+    status, deny, held = _refuse(caplog, mode, kind)
 
     assert status == 403
     assert deny, "the deny line was not logged"
@@ -111,10 +124,11 @@ def test_the_deny_line_follows_the_config_with_the_scope_dropped(
 
 
 @pytest.mark.usefixtures("pipeline_keeps_the_scope_it_finds")
+@pytest.mark.parametrize("kind", sorted(_MIDDLEWARES))
 def test_the_adapter_holds_the_app_scope_at_its_deny_line(
-    caplog: pytest.LogCaptureFixture,
+    caplog: pytest.LogCaptureFixture, kind: str
 ) -> None:
-    status, deny, held = _refuse(caplog, "truncate")
+    status, deny, held = _refuse(caplog, "truncate", kind)
 
     assert status == 403
     assert deny, "the deny line was not logged"

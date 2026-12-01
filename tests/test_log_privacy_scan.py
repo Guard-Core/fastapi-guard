@@ -239,9 +239,33 @@ def _name(identifier: str) -> ast.expr:
     return ast.Name(id=identifier, ctx=ast.Store())
 
 
-def _lambda_parameters(node: ast.Lambda) -> list[str]:
-    arguments = node.args
+def _positional_parameters(arguments: ast.arguments) -> list[str]:
     return [a.arg for a in (*arguments.posonlyargs, *arguments.args)]
+
+
+def _every_parameter(arguments: ast.arguments) -> list[str]:
+    """posonlyargs, args, vararg, kwonlyargs and kwarg."""
+    named = [*_positional_parameters(arguments), *(a.arg for a in arguments.kwonlyargs)]
+    return [*named, *(a.arg for a in (arguments.vararg, arguments.kwarg) if a)]
+
+
+def _default_bindings(arguments: ast.arguments) -> list[tuple[str, ast.expr]]:
+    """``lambda m=request.headers['x']`` and ``def f(*, m=...)``: a default is an
+    expression that carries data into its parameter."""
+    positional = _positional_parameters(arguments)
+    pairs = list(
+        zip(
+            positional[len(positional) - len(arguments.defaults) :],
+            arguments.defaults,
+            strict=True,
+        )
+    )
+    for keyword_only, keyword_default in zip(
+        arguments.kwonlyargs, arguments.kw_defaults, strict=True
+    ):
+        if keyword_default is not None:
+            pairs.append((keyword_only.arg, keyword_default))
+    return pairs
 
 
 def _match_pairs(function: ast.AST) -> list[tuple[list[ast.expr], ast.expr]]:
@@ -260,33 +284,64 @@ def _match_pairs(function: ast.AST) -> list[tuple[list[ast.expr], ast.expr]]:
     return pairs
 
 
+def _call_bindings(
+    callee: ast.Lambda, call: ast.Call
+) -> list[tuple[list[ast.expr], ast.expr]]:
+    """The arguments of a call that reach the parameters of a lambda: by position,
+    by keyword, a starred argument and a ``**mapping`` to every parameter, and the
+    rest to ``*args`` and ``**kwargs``."""
+    arguments = callee.args
+    every = _every_parameter(arguments)
+    pairs: list[tuple[list[ast.expr], ast.expr]] = [
+        ([_name(parameter)], argument)
+        for parameter, argument in zip(
+            _positional_parameters(arguments), call.args, strict=False
+        )
+    ]
+    for argument in call.args:
+        if isinstance(argument, ast.Starred):
+            pairs += [([_name(parameter)], argument.value) for parameter in every]
+        elif arguments.vararg:
+            pairs.append(([_name(arguments.vararg.arg)], argument))
+    for keyword in call.keywords:
+        if keyword.arg is None:
+            pairs += [([_name(parameter)], keyword.value) for parameter in every]
+        elif keyword.arg in every:
+            pairs.append(([_name(keyword.arg)], keyword.value))
+        elif arguments.kwarg:
+            pairs.append(([_name(arguments.kwarg.arg)], keyword.value))
+    return pairs
+
+
 def _lambda_bindings(function: ast.AST) -> list[tuple[list[ast.expr], ast.expr]]:
-    """What reaches a lambda's parameters: the arguments of an immediate call, of a
-    call to the name it was assigned to, and, when it is itself an argument of a
-    call (``map``, ``sorted(key=)``), every other argument of that call."""
+    """What reaches a lambda's parameters: its defaults, the arguments of an
+    immediate call, of a call to the name it was assigned to, and, when it is itself
+    an argument of a call (``map``, ``sorted(key=)``), every other argument of that
+    call."""
     named: dict[str, ast.Lambda] = {}
     calls = []
+    pairs: list[tuple[list[ast.expr], ast.expr]] = []
     for node in _own_nodes(function):
+        if isinstance(node, ast.Lambda):
+            pairs += [
+                ([_name(parameter)], default)
+                for parameter, default in _default_bindings(node.args)
+            ]
         if isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
             for target in node.targets:
                 if isinstance(target, ast.Name):
                     named[target.id] = node.value
         elif isinstance(node, ast.Call):
             calls.append(node)
-    pairs: list[tuple[list[ast.expr], ast.expr]] = []
     for call in calls:
         callee = call.func
         if isinstance(callee, ast.Name):
             callee = named.get(callee.id, callee)
         given = [*call.args, *(k.value for k in call.keywords)]
         if isinstance(callee, ast.Lambda):
-            for parameter, argument in zip(
-                _lambda_parameters(callee), call.args, strict=False
-            ):
-                pairs.append(([_name(parameter)], argument))
-            pairs += [([_name(k.arg)], k.value) for k in call.keywords if k.arg]
+            pairs += _call_bindings(callee, call)
         for lambda_argument in (g for g in given if isinstance(g, ast.Lambda)):
-            for parameter in _lambda_parameters(lambda_argument):
+            for parameter in _every_parameter(lambda_argument.args):
                 pairs += [
                     ([_name(parameter)], other)
                     for other in given
@@ -303,6 +358,13 @@ def _local_values(
     ``with ... as name``, ``except ... as name`` (the calls of the try body) and,
     for a nested function, the names of the functions around it."""
     values: dict[str, list[ast.expr]] = {k: list(v) for k, v in (outer or {}).items()}
+    if outer is not None and isinstance(
+        function, (ast.FunctionDef, ast.AsyncFunctionDef)
+    ):
+        # A nested def's default carries data into its parameter; the defaults of a
+        # top-level function stay a limit (they would re-key every public function).
+        for parameter, default in _default_bindings(function.args):
+            values.setdefault(parameter, []).append(default)
     for node in _own_nodes(function):
         pairs: list[tuple[list[ast.expr], ast.expr]] = []
         if isinstance(node, ast.Assign):
@@ -581,6 +643,30 @@ _BYPASS_SHAPES = {
     "a star name captured by match": (
         "def f(request):\n    match request.headers['x']:\n"
         "        case [*rest]:\n            logger.warning('%s', rest)\n"
+    ),
+    "a lambda default": (
+        "def f(request):\n"
+        "    cb = lambda m=request.headers['x']: logger.warning('%s', m)\n    cb()\n"
+    ),
+    "a lambda keyword-only default": (
+        "def f(request):\n"
+        "    cb = lambda *, m=request.headers['x']: logger.warning('%s', m)\n    cb()\n"
+    ),
+    "a nested def default": (
+        "def f(request):\n    def inner(m=request.headers['x']):\n"
+        "        logger.warning('%s', m)\n    inner()\n"
+    ),
+    "a lambda *args": (
+        "def f(request):\n"
+        "    (lambda *a: logger.warning('%s', a))(request.headers['x'])\n"
+    ),
+    "a lambda **kwargs": (
+        "def f(request):\n"
+        "    (lambda **k: logger.warning('%s', k))(m=request.headers['x'])\n"
+    ),
+    "a lambda called with **mapping": (
+        "def f(request):\n    kw = {'m': request.headers['x']}\n"
+        "    (lambda m: logger.warning('%s', m))(**kw)\n"
     ),
     "a value added with +=": (
         "def f(request):\n    text = 'a'\n    text += request.headers['x']\n"
