@@ -148,7 +148,7 @@ def _own_nodes(function: ast.AST) -> list[ast.AST]:
     while stack:
         node = stack.pop()
         found.append(node)
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             stack.extend(ast.iter_child_nodes(node))
     return found
 
@@ -192,6 +192,14 @@ def _fed_names(function: ast.AST) -> set[str]:
                     for n in ast.walk(t)
                     if isinstance(n, ast.Name)
                 )
+        for targets, value in (*_match_pairs(function), *_lambda_bindings(function)):
+            if _reads(value, fed):
+                fed.update(
+                    n.id
+                    for t in targets
+                    for n in ast.walk(t)
+                    if isinstance(n, ast.Name)
+                )
     return fed
 
 
@@ -225,6 +233,66 @@ def _render(node: ast.AST) -> str:
 _ADDING_METHODS = frozenset(
     {"append", "extend", "add", "insert", "update", "appendleft", "setdefault"}
 )
+
+
+def _name(identifier: str) -> ast.expr:
+    return ast.Name(id=identifier, ctx=ast.Store())
+
+
+def _lambda_parameters(node: ast.Lambda) -> list[str]:
+    arguments = node.args
+    return [a.arg for a in (*arguments.posonlyargs, *arguments.args)]
+
+
+def _match_pairs(function: ast.AST) -> list[tuple[list[ast.expr], ast.expr]]:
+    """``case v:``, ``case [*rest]``, ``case {**rest}`` and ``case X() as v`` bind
+    a name to (a part of) the subject."""
+    pairs: list[tuple[list[ast.expr], ast.expr]] = []
+    for node in _own_nodes(function):
+        if isinstance(node, ast.Match):
+            for case in node.cases:
+                for pattern in ast.walk(case.pattern):
+                    bound = getattr(pattern, "name", None) or getattr(
+                        pattern, "rest", None
+                    )
+                    if isinstance(bound, str):
+                        pairs.append(([_name(bound)], node.subject))
+    return pairs
+
+
+def _lambda_bindings(function: ast.AST) -> list[tuple[list[ast.expr], ast.expr]]:
+    """What reaches a lambda's parameters: the arguments of an immediate call, of a
+    call to the name it was assigned to, and, when it is itself an argument of a
+    call (``map``, ``sorted(key=)``), every other argument of that call."""
+    named: dict[str, ast.Lambda] = {}
+    calls = []
+    for node in _own_nodes(function):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    named[target.id] = node.value
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    pairs: list[tuple[list[ast.expr], ast.expr]] = []
+    for call in calls:
+        callee = call.func
+        if isinstance(callee, ast.Name):
+            callee = named.get(callee.id, callee)
+        given = [*call.args, *(k.value for k in call.keywords)]
+        if isinstance(callee, ast.Lambda):
+            for parameter, argument in zip(
+                _lambda_parameters(callee), call.args, strict=False
+            ):
+                pairs.append(([_name(parameter)], argument))
+            pairs += [([_name(k.arg)], k.value) for k in call.keywords if k.arg]
+        for lambda_argument in (g for g in given if isinstance(g, ast.Lambda)):
+            for parameter in _lambda_parameters(lambda_argument):
+                pairs += [
+                    ([_name(parameter)], other)
+                    for other in given
+                    if other is not lambda_argument
+                ]
+    return pairs
 
 
 def _local_values(
@@ -274,6 +342,11 @@ def _local_values(
                 for name in ast.walk(target):
                     if isinstance(name, ast.Name):
                         values.setdefault(name.id, []).append(value)
+    for targets, value in (*_match_pairs(function), *_lambda_bindings(function)):
+        for target in targets:
+            for name in ast.walk(target):
+                if isinstance(name, ast.Name):
+                    values.setdefault(name.id, []).append(value)
     return values
 
 
@@ -485,6 +558,30 @@ _BYPASS_SHAPES = {
         "def f(request):\n    note = request.headers['x']\n"
         "    def inner():\n        logger.warning('%s', note)\n    inner()\n"
     ),
+    "a log call in a lambda": (
+        "def f(request):\n"
+        "    cb = lambda: logger.warning('%s', request.headers['x'])\n    cb()\n"
+    ),
+    "a lambda called where it is written": (
+        "def f(request):\n"
+        "    (lambda m: logger.warning('%s', m))(request.headers['x'])\n"
+    ),
+    "a lambda called through its name": (
+        "def f(request):\n    cb = lambda m: logger.warning('%s', m)\n"
+        "    cb(request.headers['x'])\n"
+    ),
+    "a lambda handed to map": (
+        "def f(request):\n"
+        "    list(map(lambda m: logger.warning('%s', m), [request.headers['x']]))\n"
+    ),
+    "a name captured by match": (
+        "def f(request):\n    match request.headers['x']:\n        case v:\n"
+        "            logger.warning('%s', v)\n"
+    ),
+    "a star name captured by match": (
+        "def f(request):\n    match request.headers['x']:\n"
+        "        case [*rest]:\n            logger.warning('%s', rest)\n"
+    ),
     "a value added with +=": (
         "def f(request):\n    text = 'a'\n    text += request.headers['x']\n"
         "    logger.warning(text)\n"
@@ -504,3 +601,25 @@ def test_a_data_source_reached_by_a_bypass_shape_is_a_new_key(shape: str) -> Non
 def test_two_log_calls_with_the_same_data_are_two_keys() -> None:
     twice = "def f(x):\n    logger.warning('%s', x)\n    logger.error('%s', x)\n"
     assert len(argument_keys(twice, "m.py")) == 2
+
+
+_NAMED_LIMITS = {
+    "a helper that fills an out parameter": (
+        "def f(request):\n    out = []\n    fill(out, request.headers['x'])\n"
+        "    logger.warning('%s', out)\n"
+    ),
+    "setattr on an object that is logged": (
+        "def f(request, o):\n    setattr(o, 'm', request.headers['x'])\n"
+        "    logger.warning('%s', o.m)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("limit", sorted(_NAMED_LIMITS))
+def test_a_named_limit_of_the_key_walk_is_still_a_limit(limit: str) -> None:
+    """The docs name these as what the key walk does not follow. A fix makes the
+    sentence stale, so this pin goes red and the sentence is then edited."""
+    with_data = _NAMED_LIMITS[limit]
+    plain = with_data.replace("request.headers['x']", "'literal'")
+
+    assert argument_keys(plain, "m.py") == argument_keys(with_data, "m.py")
