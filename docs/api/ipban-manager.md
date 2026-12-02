@@ -108,6 +108,18 @@ await ip_ban_manager.reset()
 
 ___
 
+Ban Events
+----------
+
+When an `agent_handler` is configured, `ban_ip` emits an `ip_banned` `SecurityEvent`
+carrying the IP, the reason, and the duration in `metadata`; unbanning emits
+`ip_unbanned`. Both events flow through the telemetry pipeline, so they can be observed
+by OTel/Logfire exporters or muted with `muted_event_types={"ip_banned"}`. Use the
+`reason` argument to distinguish manual bans from threshold-driven ones, and the
+`SecurityConfig.on_block` callback to react to every blocked request.
+
+___
+
 Usage with SecurityMiddleware
 -----------------------------
 
@@ -127,3 +139,9 @@ config = SecurityConfig(
 
 app.add_middleware(SecurityMiddleware, config=config)
 ```
+
+Suspicious requests are counted per IP and per detection category; failed
+authentication does not count toward the threshold. Set `enable_rate_limit_auto_ban=True`
+to count rate-limit violations toward the same threshold, and `threat_ban_config` to give
+individual categories their own `threshold`/`duration`. See
+[IP Banning](../tutorial/ip-management/banning.md) for the full behavior.

@@ -36,6 +36,30 @@ app.add_middleware(SecurityMiddleware, config=config)
 
 ___
 
+Per-Endpoint Rate Limits
+------------------------
+
+`endpoint_rate_limits` maps a route path to a `(max_requests, window_seconds)` pair,
+overriding the global `rate_limit` / `rate_limit_window` for that path without touching
+the route code:
+
+```python
+config = SecurityConfig(
+    rate_limit=100,
+    rate_limit_window=60,
+    endpoint_rate_limits={
+        "/api/login": (5, 60),  # 5 requests per minute
+        "/api/signup": (3, 60),  # 3 requests per minute
+    },
+)
+```
+
+Keys are matched against the route-relative path, the same path `exclude_paths` uses,
+so an ASGI `root_path` mount prefix must not be included in the key. To colocate a limit
+with its handler instead, use the [`@guard_deco.rate_limit(...)` decorator](../decorators/rate-limiting.md).
+
+___
+
 How It Works
 ------------
 
@@ -199,3 +223,4 @@ See Also
 - [RateLimitManager API Reference](../../api/ratelimit-manager.md)
 - [Redis Integration](../redis-integration/caching.md)
 - [Security Middleware](../../api/security-middleware.md)
+- [IP Banning](banning.md#counting-rate-limit-violations-toward-an-auto-ban) - Turning repeated rate-limit violations into an automatic IP ban
