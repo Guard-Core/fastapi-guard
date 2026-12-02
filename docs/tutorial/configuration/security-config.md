@@ -35,10 +35,14 @@ Core Security Settings
 | `enable_penetration_detection` | bool | True | Enable penetration attempt detection |
 | `fail_secure` | bool | True | Block the request when a security check raises an unexpected exception |
 | `route_resolution_strict` | bool | False | Block with 500 when the middleware could not resolve the request's route, instead of running the pipeline with no per-route config. Also turns unserved paths into 500s rather than 404s. Requires guard-core >= 3.7.0 |
-| `auto_ban_threshold` | int | 10 | Number of suspicious requests before auto-ban |
+| `auto_ban_threshold` | int | 10 | Total suspicious events across detection categories before auto-ban |
 | `auto_ban_duration` | int | 3600 | Auto-ban duration in seconds |
+| `enable_rate_limit_auto_ban` | bool | False | Feed active-mode rate-limit violations into the same auto-ban engine (requires `enable_ip_banning`); see [IP Banning](../ip-management/banning.md#counting-rate-limit-violations-toward-an-auto-ban) |
+| `threat_ban_config` | MappingProxyType[str, ThreatBanConfig] | `mappingproxy({})` | Per-category ban `threshold`/`duration`; keys are detection categories plus the pseudo-category `rate_limit`; unlisted categories fall back to `auto_ban_threshold`/`auto_ban_duration` |
+| `on_block` | Callable[[GuardRequest, dict[str, Any]], None] \| None | None | Best-effort callback fired once per blocked request with `(request, payload)`; not fired for `custom_request`/`custom_validators` or the HTTPS redirect |
 | `rate_limit` | int | 10 | Maximum requests per `rate_limit_window` |
 | `rate_limit_window` | int | 60 | Rate limiting time window (seconds) |
+| `endpoint_rate_limits` | dict[str, tuple[int, int]] | `{}` | Per-endpoint rate-limit overrides `{path: (max_requests, window_seconds)}`; keys are route-relative paths |
 | `enforce_https` | bool | False | Whether to enforce HTTPS connections |
 | `exclude_paths` | list[str] | `["/docs", "/redoc", "/openapi.json", "/openapi.yaml", "/favicon.ico", "/static"]` | Paths exempted from detection and behavioral tracking; IP bans, blacklists, blocked countries, blocked cloud providers, and rate limits still apply. Matched against the route-relative path (any ASGI `root_path` mount prefix stripped), the same path `endpoint_rate_limits` keys match against |
 
@@ -309,6 +313,33 @@ class DetectionResult:
     threat_categories: list[str] = field(default_factory=list)
     threat_scores: dict[str, float] = field(default_factory=dict)
 ```
+
+ThreatBanConfig
+---------------
+
+Per-category ban policy used by `SecurityConfig.threat_ban_config`:
+
+```python
+class ThreatBanConfig(BaseModel):
+    threshold: int = Field(ge=1)  # detections in this category before auto-ban
+    duration: int = Field(ge=1)  # ban duration in seconds
+```
+
+```python
+config = SecurityConfig(
+    auto_ban_threshold=10,
+    auto_ban_duration=3600,
+    threat_ban_config={
+        "sqli": ThreatBanConfig(threshold=1, duration=604800),
+        "xss": ThreatBanConfig(threshold=3, duration=86400),
+    },
+)
+```
+
+Keys are detection categories plus the pseudo-category `rate_limit` (only populated when
+`enable_rate_limit_auto_ban=True`); unlisted categories fall back to
+`auto_ban_threshold` / `auto_ban_duration`, and unknown keys raise a validation error.
+See [IP Banning](../ip-management/banning.md#what-counts-toward-an-auto-ban).
 
 ___
 
