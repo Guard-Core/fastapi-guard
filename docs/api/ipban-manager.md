@@ -111,12 +111,9 @@ ___
 Ban Events
 ----------
 
-When an `agent_handler` is configured, `ban_ip` emits an `ip_banned` `SecurityEvent`
-carrying the IP, the reason, and the duration in `metadata`; unbanning emits
-`ip_unbanned`. Both events flow through the telemetry pipeline, so they can be observed
-by OTel/Logfire exporters or muted with `muted_event_types={"ip_banned"}`. Use the
-`reason` argument to distinguish manual bans from threshold-driven ones, and the
-`SecurityConfig.on_block` callback to react to every blocked request.
+When telemetry is enabled (the Guard agent through `enable_agent`, or `enable_otel` / `enable_logfire`), `ban_ip` emits an `ip_banned` `SecurityEvent` for a single IP and `unban_ip` emits an `ip_unbanned` one. The ban event carries the IP in `ip_address`, the `reason` argument in `reason` (default `threshold_exceeded`) and `metadata={"duration": <seconds>}`. The unban event always carries the reason `dynamic_rule_whitelist` and `metadata={"action": "unban"}`. CIDR bans and bans refused by the self-DoS guard (loopback and `trusted_proxies` addresses) emit no event.
+
+Both events go through the composite telemetry handler, so they reach every enabled exporter and can be muted with `muted_event_types={"ip_banned"}`. Use the `reason` argument to distinguish manual bans from threshold-driven ones, and the `SecurityConfig.on_block` callback to react to every blocked request.
 
 ___
 
@@ -140,8 +137,4 @@ config = SecurityConfig(
 app.add_middleware(SecurityMiddleware, config=config)
 ```
 
-Suspicious requests are counted per IP and per detection category; failed
-authentication does not count toward the threshold. Set `enable_rate_limit_auto_ban=True`
-to count rate-limit violations toward the same threshold, and `threat_ban_config` to give
-individual categories their own `threshold`/`duration`. See
-[IP Banning](../tutorial/ip-management/banning.md) for the full behavior.
+Suspicious requests are counted per IP and per detection category; failed authentication does not count toward the threshold. Set `enable_rate_limit_auto_ban=True` to count rate-limit violations toward the same threshold, and `threat_ban_config` to give individual categories their own `threshold`/`duration`. See [IP Banning](../tutorial/ip-management/banning.md) for the full behavior.

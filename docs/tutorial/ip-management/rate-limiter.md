@@ -39,9 +39,7 @@ ___
 Per-Endpoint Rate Limits
 ------------------------
 
-`endpoint_rate_limits` maps a route path to a `(max_requests, window_seconds)` pair,
-overriding the global `rate_limit` / `rate_limit_window` for that path without touching
-the route code:
+`endpoint_rate_limits` maps a route path to a `(max_requests, window_seconds)` pair, giving that path its own limit without touching the route code. The path is checked against its own counter and then against the global `rate_limit` / `rate_limit_window`, so both limits apply to the same request:
 
 ```python
 config = SecurityConfig(
@@ -54,9 +52,7 @@ config = SecurityConfig(
 )
 ```
 
-Keys are matched against the route-relative path, the same path `exclude_paths` uses,
-so an ASGI `root_path` mount prefix must not be included in the key. To colocate a limit
-with its handler instead, use the [`@guard_deco.rate_limit(...)` decorator](../decorators/rate-limiting.md).
+Keys are matched by exact equality against the route-relative path, the same path `exclude_paths` uses, so an ASGI `root_path` mount prefix must not be included in the key and there are no wildcards. To colocate a limit with its handler instead, use the [`@guard_deco.rate_limit(...)` decorator](../decorators/rate-limiting.md).
 
 ___
 
