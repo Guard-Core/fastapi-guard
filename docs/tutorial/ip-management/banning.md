@@ -24,38 +24,27 @@ config = SecurityConfig(
 )
 ```
 
-Auto-banning requires `enable_ip_banning=True` (the default) and is never applied in
-`passive_mode=True`, which logs and reports detections without calling `ban_ip`.
+Auto-banning requires `enable_ip_banning=True` (the default) and is never applied in `passive_mode=True`, which logs and reports detections without calling `ban_ip`.
 
 ___
 
 What Counts Toward an Auto-Ban
 ------------------------------
 
-The ban engine tracks a per-IP, per-category counter of suspicious events.
-Penetration-detection categories (`sqli`, `xss`, `cmd_injection`, `ssrf`, and the
-others listed under `enabled_detection_categories`) each increment their own entry.
-Failed authentication is **not** counted: a rejected `@guard_deco.require_auth(...)`
-credentials check does not increment any category and cannot trip an auto-ban on its
-own.
+The ban engine tracks a per-IP, per-category counter of suspicious events. Penetration-detection categories (`sqli`, `xss`, `cmd_injection`, `ssrf`, and the others listed under `enabled_detection_categories`) each increment their own entry, and a request that matches several categories increments each of them. Failed authentication is **not** counted: a rejected `@guard_deco.require_auth(...)` credentials check does not increment any category and cannot trip an auto-ban on its own.
 
-Once an event is recorded, the count is evaluated in this order:
+Once an event is recorded, the counts are evaluated in this order:
 
-1. **Per-category ban** — if the IP's count for the triggering category has reached
-   that category's threshold, the IP is banned for that category's duration. The audit
-   log reason is `penetration_attempt:<category>`, for example `penetration_attempt:sqli`.
-2. **Flat-threshold fallback** — if no per-category ban fired, the totals across all
-   categories are summed, and the IP is banned for `auto_ban_duration` seconds once the
-   sum reaches `auto_ban_threshold`. The audit log reason is `penetration_attempt`.
+1. **Per-category ban**: for each category the request matched, in order, if the IP's count for that category has reached its `threat_ban_config` threshold, the IP is banned for that category's duration. The ban reason is `penetration_attempt:<category>`, for example `penetration_attempt:sqli`.
+2. **Flat-threshold fallback**: if no per-category ban fired, the counts across all categories are summed, and the IP is banned for `auto_ban_duration` seconds once the sum reaches `auto_ban_threshold`. The ban reason is `penetration_attempt`. A category with its own `threat_ban_config` entry still counts toward this total.
 
-If neither threshold is met, the request is still rejected, but the IP is not banned.
+The ban reason is the `reason` passed to `ban_ip`, so it is what the `ip_banned` event described below reports. A ban that fires answers the request with a 403. If neither threshold is met, the request is still rejected (400) and the IP is not banned. `ban_ip` refuses loopback and `trusted_proxies` addresses, so those are never auto-banned.
 
-Per-category thresholds and durations are set with `threat_ban_config`, keyed by
-detection category; any category not listed falls through to the flat
-`auto_ban_threshold` / `auto_ban_duration` policy. Unknown keys raise a validation error
-at construction.
+Per-category thresholds and durations are set with `threat_ban_config`, keyed by detection category. A category without an entry has no per-category ban and is governed only by the flat `auto_ban_threshold` / `auto_ban_duration` policy. Unknown keys raise a validation error at construction. `ThreatBanConfig` is not re-exported by `guard`, so import it from `guard_core.models`.
 
 ```python
+from guard_core.models import ThreatBanConfig
+
 config = SecurityConfig(
     auto_ban_threshold=10,
     auto_ban_duration=3600,
@@ -66,24 +55,14 @@ config = SecurityConfig(
 )
 ```
 
-All auto-ban state lives in `suspicious_request_counts`, which is in-memory and
-per-process. Without Redis, each worker keeps its own counts, so a threshold reached on
-one worker is not shared with the others.
+The counts live in `suspicious_request_counts`, which is in memory and per process (capped at 10,000 tracked IPs, oldest evicted first), with or without Redis. With several workers, each keeps its own counts, so a threshold reached on one worker is not shared with the others. Only the resulting ban is shared through Redis.
 
 ___
 
 Counting Rate-Limit Violations Toward an Auto-Ban
 -------------------------------------------------
 
-By default, a rate-limit violation is rejected but does not contribute to an auto-ban.
-Set `enable_rate_limit_auto_ban=True` (default `False`) to feed active-mode
-(non-passive) rate-limit violations into the same ban engine used for penetration
-detection. Each violation increments the `rate_limit` category of the counter and runs
-the same threshold logic: `threat_ban_config["rate_limit"]` first if present, otherwise
-the flat `auto_ban_threshold` / `auto_ban_duration` fallback. The ban is recorded with
-reason `"rate_limit_exceeded"`, so it stays separable from penetration-driven bans in
-telemetry and audit logs. `enable_ip_banning` must also be `True` for the ban to apply,
-and passive mode never feeds the counter.
+By default, a rate-limit violation is rejected but does not contribute to an auto-ban. Set `enable_rate_limit_auto_ban=True` (default `False`) to feed active-mode (non-passive) rate-limit violations into the same ban engine used for penetration detection. Each violation increments the `rate_limit` category of the counter and runs the same threshold logic: `threat_ban_config["rate_limit"]` first if present, otherwise the flat `auto_ban_threshold` / `auto_ban_duration` fallback. The flat total sums every category, so rate-limit violations and penetration events add up toward it. The ban reason is `rate_limit_exceeded` (`rate_limit_exceeded:rate_limit` when `threat_ban_config["rate_limit"]` fires), so it stays separable from penetration-driven bans in telemetry. `enable_ip_banning` must also be `True` for the ban to apply, and passive mode never feeds the counter.
 
 ```python
 config = SecurityConfig(
@@ -97,22 +76,14 @@ config = SecurityConfig(
 )
 ```
 
-Per-path rate limits are configured with `endpoint_rate_limits`; see
-[Rate Limiting](rate-limiter.md#per-endpoint-rate-limits) for the shape, and note that
-every endpoint override still counts a violation as one `rate_limit` event.
+A violation of the global limit, of an `endpoint_rate_limits` entry (see [Rate Limiting](rate-limiter.md#per-endpoint-rate-limits)), of a `@guard_deco.rate_limit(...)` route limit or of a geo rate limit counts as one `rate_limit` event.
 
 ___
 
 Persisting and Observing Bans
 -----------------------------
 
-Bans are held in the `IPBanManager` and shared across instances when Redis is enabled,
-so they survive a restart only when Redis is configured. To persist a ban in an external
-store or alert on it, hook into the ban events the manager emits when an
-`agent_handler` is configured. `IPBanManager.ban_ip` sends an `ip_banned` event carrying
-the IP, the duration in `metadata`, and the reason; unbanning sends `ip_unbanned`. Both
-flow through the same telemetry pipeline described in
-[Telemetry](../configuration/telemetry.md) and can be muted with `muted_event_types`.
+Bans are held in the `IPBanManager` and shared across instances when Redis is enabled, so they survive a restart only when Redis is configured. Without Redis a ban lives in memory and its duration is capped at one hour, so the week-long ban above needs Redis. To persist a ban in an external store or alert on it, hook into the ban events the manager emits when telemetry is enabled (`enable_agent`, `enable_otel` or `enable_logfire`). `IPBanManager.ban_ip` sends an `ip_banned` event carrying the IP, the reason, and `metadata={"duration": ...}`; `unban_ip` sends `ip_unbanned` with the reason `dynamic_rule_whitelist`. Both flow through the same telemetry pipeline described in [Telemetry](../configuration/telemetry.md) and can be muted with `muted_event_types`.
 
 ```python
 config = SecurityConfig(
@@ -121,12 +92,7 @@ config = SecurityConfig(
 )
 ```
 
-For a callback fired on every block decision (including ban-enforcement blocks), set
-`on_block`. It receives the request and a payload dict with `check_name`, `reason`,
-`trigger_info`, `client_ip`, `path`, `method`, and `status_code`, and is invoked once
-per blocked request in active mode (in passive mode it fires at flag time with
-`status_code=None`). It is not fired for `custom_request`/`custom_validators` checks or
-the HTTPS redirect.
+For a callback fired on every block decision (including ban-enforcement blocks), set `on_block`. It is called with `(request, payload)` and can be a sync or an async function. The payload has the keys `check_name`, `reason`, `trigger_info`, `passive_mode`, `client_ip`, `path`, `method` and `status_code`. It is invoked once per blocked request in active mode (in passive mode it fires at flag time with `status_code=None`). It is not fired for `custom_request`/`custom_validators` checks, the HTTPS redirect or an adapter's Redis-unavailable response, and an exception raised by the callback is logged and never propagated.
 
 ```python
 async def on_block(request, payload):
@@ -137,8 +103,7 @@ async def on_block(request, payload):
 config = SecurityConfig(on_block=on_block)
 ```
 
-`ban_ip` itself accepts a `reason` argument and reports it as the event reason, so
-manual bans are distinguishable from threshold-driven ones:
+`ban_ip` itself accepts a `reason` argument (default `threshold_exceeded`) and reports it as the event reason, so manual bans are distinguishable from threshold-driven ones:
 
 ```python
 await ip_ban_manager.ban_ip("192.168.1.1", 3600, reason="manual_review")
