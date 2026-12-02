@@ -3002,7 +3002,7 @@
 <td><code>auto_ban_threshold</code></td>
 <td>int</td>
 <td>10</td>
-<td>Total suspicious events across detection categories before auto-ban</td>
+<td>Total suspicious events, summed across detection categories (and <code>rate_limit</code> when enabled), before auto-ban</td>
 </tr>
 <tr>
 <td><code>auto_ban_duration</code></td>
@@ -3020,13 +3020,13 @@
 <td><code>threat_ban_config</code></td>
 <td>MappingProxyType[str, ThreatBanConfig]</td>
 <td><code>mappingproxy({})</code></td>
-<td>Per-category ban <code>threshold</code>/<code>duration</code>; keys are detection categories plus the pseudo-category <code>rate_limit</code>; unlisted categories fall back to <code>auto_ban_threshold</code>/<code>auto_ban_duration</code></td>
+<td>Per-category ban <code>threshold</code>/<code>duration</code>; keys are detection categories plus the pseudo-category <code>rate_limit</code>; the flat <code>auto_ban_threshold</code>/<code>auto_ban_duration</code> still applies to the total across all categories</td>
 </tr>
 <tr>
 <td><code>on_block</code></td>
 <td>Callable[[GuardRequest, dict[str, Any]], None] | None</td>
 <td>None</td>
-<td>Best-effort callback fired once per blocked request with <code>(request, payload)</code>; not fired for <code>custom_request</code>/<code>custom_validators</code> or the HTTPS redirect</td>
+<td>Best-effort callback (sync or async function) fired once per blocked request with <code>(request, payload)</code>; not fired for <code>custom_request</code>/<code>custom_validators</code>, the HTTPS redirect or an adapter's Redis-unavailable response. See <a href="../../ip-management/banning/#persisting-and-observing-bans">IP Banning</a></td>
 </tr>
 <tr>
 <td><code>rate_limit</code></td>
@@ -3044,7 +3044,7 @@
 <td><code>endpoint_rate_limits</code></td>
 <td>dict[str, tuple[int, int]]</td>
 <td><code>{}</code></td>
-<td>Per-endpoint rate-limit overrides <code>{path: (max_requests, window_seconds)}</code>; keys are route-relative paths</td>
+<td>Per-endpoint rate limits <code>{path: (max_requests, window_seconds)}</code> enforced in addition to the global limit; keys are exact route-relative paths</td>
 </tr>
 <tr>
 <td><code>enforce_https</code></td>
@@ -3673,24 +3673,23 @@
 </span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>    <span class="n">threat_scores</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">float</span><span class="p">]</span> <span class="o">=</span> <span class="n">field</span><span class="p">(</span><span class="n">default_factory</span><span class="o">=</span><span class="nb">dict</span><span class="p">)</span>
 </span></code></pre></div>
 <h2 id="threatbanconfig">ThreatBanConfig<a class="headerlink" href="#threatbanconfig" title="Permanent link">&para;</a></h2>
-<p>Per-category ban policy used by <code>SecurityConfig.threat_ban_config</code>:</p>
+<p>Per-category ban policy used by <code>SecurityConfig.threat_ban_config</code>. It is not re-exported by <code>guard</code>; import it from <code>guard_core.models</code>:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="k">class</span><span class="w"> </span><span class="nc">ThreatBanConfig</span><span class="p">(</span><span class="n">BaseModel</span><span class="p">):</span>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>    <span class="n">threshold</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ge</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># detections in this category before auto-ban</span>
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>    <span class="n">duration</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ge</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>  <span class="c1"># ban duration in seconds</span>
 </span></code></pre></div>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="n">config</span> <span class="o">=</span> <span class="n">SecurityConfig</span><span class="p">(</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>    <span class="n">auto_ban_threshold</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>    <span class="n">auto_ban_duration</span><span class="o">=</span><span class="mi">3600</span><span class="p">,</span>
-</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>    <span class="n">threat_ban_config</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>        <span class="s2">"sqli"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">604800</span><span class="p">),</span>
-</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>        <span class="s2">"xss"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">86400</span><span class="p">),</span>
-</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>    <span class="p">},</span>
-</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">guard_core.models</span><span class="w"> </span><span class="kn">import</span> <span class="n">ThreatBanConfig</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">config</span> <span class="o">=</span> <span class="n">SecurityConfig</span><span class="p">(</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>    <span class="n">auto_ban_threshold</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a>    <span class="n">auto_ban_duration</span><span class="o">=</span><span class="mi">3600</span><span class="p">,</span>
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>    <span class="n">threat_ban_config</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>        <span class="s2">"sqli"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">604800</span><span class="p">),</span>
+</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>        <span class="s2">"xss"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">86400</span><span class="p">),</span>
+</span><span id="__span-7-9"><a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>    <span class="p">},</span>
+</span><span id="__span-7-10"><a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="p">)</span>
 </span></code></pre></div>
-<p>Keys are detection categories plus the pseudo-category <code>rate_limit</code> (only populated when
-<code>enable_rate_limit_auto_ban=True</code>); unlisted categories fall back to
-<code>auto_ban_threshold</code> / <code>auto_ban_duration</code>, and unknown keys raise a validation error.
-See <a href="../../ip-management/banning/#what-counts-toward-an-auto-ban">IP Banning</a>.</p>
+<p>Keys are detection categories plus the pseudo-category <code>rate_limit</code> (only populated when <code>enable_rate_limit_auto_ban=True</code>), and unknown keys raise a validation error. A category without an entry has no per-category ban, but its events still count toward the flat <code>auto_ban_threshold</code> / <code>auto_ban_duration</code> total. See <a href="../../ip-management/banning/#what-counts-toward-an-auto-ban">IP Banning</a>.</p>
 <hr />
 <h2 id="configuration-validation">Configuration Validation<a class="headerlink" href="#configuration-validation" title="Permanent link">&para;</a></h2>
 <p>The SecurityConfig model validates settings on initialization:</p>

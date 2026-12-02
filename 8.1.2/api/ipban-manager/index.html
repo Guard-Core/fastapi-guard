@@ -2725,12 +2725,8 @@
 </span></code></pre></div>
 <hr />
 <h2 id="ban-events">Ban Events<a class="headerlink" href="#ban-events" title="Permanent link">&para;</a></h2>
-<p>When an <code>agent_handler</code> is configured, <code>ban_ip</code> emits an <code>ip_banned</code> <code>SecurityEvent</code>
-carrying the IP, the reason, and the duration in <code>metadata</code>; unbanning emits
-<code>ip_unbanned</code>. Both events flow through the telemetry pipeline, so they can be observed
-by OTel/Logfire exporters or muted with <code>muted_event_types={"ip_banned"}</code>. Use the
-<code>reason</code> argument to distinguish manual bans from threshold-driven ones, and the
-<code>SecurityConfig.on_block</code> callback to react to every blocked request.</p>
+<p>When telemetry is enabled (the Guard agent through <code>enable_agent</code>, or <code>enable_otel</code> / <code>enable_logfire</code>), <code>ban_ip</code> emits an <code>ip_banned</code> <code>SecurityEvent</code> for a single IP and <code>unban_ip</code> emits an <code>ip_unbanned</code> one. The ban event carries the IP in <code>ip_address</code>, the <code>reason</code> argument in <code>reason</code> (default <code>threshold_exceeded</code>) and <code>metadata={"duration": &lt;seconds&gt;}</code>. The unban event always carries the reason <code>dynamic_rule_whitelist</code> and <code>metadata={"action": "unban"}</code>. CIDR bans and bans refused by the self-DoS guard (loopback and <code>trusted_proxies</code> addresses) emit no event.</p>
+<p>Both events go through the composite telemetry handler, so they reach every enabled exporter and can be muted with <code>muted_event_types={"ip_banned"}</code>. Use the <code>reason</code> argument to distinguish manual bans from threshold-driven ones, and the <code>SecurityConfig.on_block</code> callback to react to every blocked request.</p>
 <hr />
 <h2 id="usage-with-securitymiddleware">Usage with SecurityMiddleware<a class="headerlink" href="#usage-with-securitymiddleware" title="Permanent link">&para;</a></h2>
 <p>The <code>IPBanManager</code> is automatically integrated when you use the <code>SecurityMiddleware</code>:</p>
@@ -2747,11 +2743,7 @@ by OTel/Logfire exporters or muted with <code>muted_event_types={"ip_banned"}</c
 </span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>
 </span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a><span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">SecurityMiddleware</span><span class="p">,</span> <span class="n">config</span><span class="o">=</span><span class="n">config</span><span class="p">)</span>
 </span></code></pre></div>
-<p>Suspicious requests are counted per IP and per detection category; failed
-authentication does not count toward the threshold. Set <code>enable_rate_limit_auto_ban=True</code>
-to count rate-limit violations toward the same threshold, and <code>threat_ban_config</code> to give
-individual categories their own <code>threshold</code>/<code>duration</code>. See
-<a href="../../tutorial/ip-management/banning/">IP Banning</a> for the full behavior.</p>
+<p>Suspicious requests are counted per IP and per detection category; failed authentication does not count toward the threshold. Set <code>enable_rate_limit_auto_ban=True</code> to count rate-limit violations toward the same threshold, and <code>threat_ban_config</code> to give individual categories their own <code>threshold</code>/<code>duration</code>. See <a href="../../tutorial/ip-management/banning/">IP Banning</a> for the full behavior.</p>
 
 
 

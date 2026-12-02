@@ -2665,53 +2665,32 @@
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>    <span class="n">auto_ban_duration</span><span class="o">=</span><span class="mi">3600</span><span class="p">,</span>  <span class="c1"># Ban duration in seconds (1 hour)</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="p">)</span>
 </span></code></pre></div>
-<p>Auto-banning requires <code>enable_ip_banning=True</code> (the default) and is never applied in
-<code>passive_mode=True</code>, which logs and reports detections without calling <code>ban_ip</code>.</p>
+<p>Auto-banning requires <code>enable_ip_banning=True</code> (the default) and is never applied in <code>passive_mode=True</code>, which logs and reports detections without calling <code>ban_ip</code>.</p>
 <hr />
 <h2 id="what-counts-toward-an-auto-ban">What Counts Toward an Auto-Ban<a class="headerlink" href="#what-counts-toward-an-auto-ban" title="Permanent link">&para;</a></h2>
-<p>The ban engine tracks a per-IP, per-category counter of suspicious events.
-Penetration-detection categories (<code>sqli</code>, <code>xss</code>, <code>cmd_injection</code>, <code>ssrf</code>, and the
-others listed under <code>enabled_detection_categories</code>) each increment their own entry.
-Failed authentication is <strong>not</strong> counted: a rejected <code>@guard_deco.require_auth(...)</code>
-credentials check does not increment any category and cannot trip an auto-ban on its
-own.</p>
-<p>Once an event is recorded, the count is evaluated in this order:</p>
+<p>The ban engine tracks a per-IP, per-category counter of suspicious events. Penetration-detection categories (<code>sqli</code>, <code>xss</code>, <code>cmd_injection</code>, <code>ssrf</code>, and the others listed under <code>enabled_detection_categories</code>) each increment their own entry, and a request that matches several categories increments each of them. Failed authentication is <strong>not</strong> counted: a rejected <code>@guard_deco.require_auth(...)</code> credentials check does not increment any category and cannot trip an auto-ban on its own.</p>
+<p>Once an event is recorded, the counts are evaluated in this order:</p>
 <ol>
-<li><strong>Per-category ban</strong> — if the IP's count for the triggering category has reached
-   that category's threshold, the IP is banned for that category's duration. The audit
-   log reason is <code>penetration_attempt:&lt;category&gt;</code>, for example <code>penetration_attempt:sqli</code>.</li>
-<li><strong>Flat-threshold fallback</strong> — if no per-category ban fired, the totals across all
-   categories are summed, and the IP is banned for <code>auto_ban_duration</code> seconds once the
-   sum reaches <code>auto_ban_threshold</code>. The audit log reason is <code>penetration_attempt</code>.</li>
+<li><strong>Per-category ban</strong>: for each category the request matched, in order, if the IP's count for that category has reached its <code>threat_ban_config</code> threshold, the IP is banned for that category's duration. The ban reason is <code>penetration_attempt:&lt;category&gt;</code>, for example <code>penetration_attempt:sqli</code>.</li>
+<li><strong>Flat-threshold fallback</strong>: if no per-category ban fired, the counts across all categories are summed, and the IP is banned for <code>auto_ban_duration</code> seconds once the sum reaches <code>auto_ban_threshold</code>. The ban reason is <code>penetration_attempt</code>. A category with its own <code>threat_ban_config</code> entry still counts toward this total.</li>
 </ol>
-<p>If neither threshold is met, the request is still rejected, but the IP is not banned.</p>
-<p>Per-category thresholds and durations are set with <code>threat_ban_config</code>, keyed by
-detection category; any category not listed falls through to the flat
-<code>auto_ban_threshold</code> / <code>auto_ban_duration</code> policy. Unknown keys raise a validation error
-at construction.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="n">config</span> <span class="o">=</span> <span class="n">SecurityConfig</span><span class="p">(</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>    <span class="n">auto_ban_threshold</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
-</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>    <span class="n">auto_ban_duration</span><span class="o">=</span><span class="mi">3600</span><span class="p">,</span>
-</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>    <span class="n">threat_ban_config</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>        <span class="s2">"sqli"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">604800</span><span class="p">),</span>  <span class="c1"># week-long on first hit</span>
-</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>        <span class="s2">"xss"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">86400</span><span class="p">),</span>  <span class="c1"># one day on the third hit</span>
-</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>    <span class="p">},</span>
-</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="p">)</span>
+<p>The ban reason is the <code>reason</code> passed to <code>ban_ip</code>, so it is what the <code>ip_banned</code> event described below reports. A ban that fires answers the request with a 403. If neither threshold is met, the request is still rejected (400) and the IP is not banned. <code>ban_ip</code> refuses loopback and <code>trusted_proxies</code> addresses, so those are never auto-banned.</p>
+<p>Per-category thresholds and durations are set with <code>threat_ban_config</code>, keyed by detection category. A category without an entry has no per-category ban and is governed only by the flat <code>auto_ban_threshold</code> / <code>auto_ban_duration</code> policy. Unknown keys raise a validation error at construction. <code>ThreatBanConfig</code> is not re-exported by <code>guard</code>, so import it from <code>guard_core.models</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">guard_core.models</span><span class="w"> </span><span class="kn">import</span> <span class="n">ThreatBanConfig</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">config</span> <span class="o">=</span> <span class="n">SecurityConfig</span><span class="p">(</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>    <span class="n">auto_ban_threshold</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>    <span class="n">auto_ban_duration</span><span class="o">=</span><span class="mi">3600</span><span class="p">,</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>    <span class="n">threat_ban_config</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>        <span class="s2">"sqli"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">604800</span><span class="p">),</span>  <span class="c1"># week-long on first hit</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>        <span class="s2">"xss"</span><span class="p">:</span> <span class="n">ThreatBanConfig</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">duration</span><span class="o">=</span><span class="mi">86400</span><span class="p">),</span>  <span class="c1"># one day on the third hit</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>    <span class="p">},</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="p">)</span>
 </span></code></pre></div>
-<p>All auto-ban state lives in <code>suspicious_request_counts</code>, which is in-memory and
-per-process. Without Redis, each worker keeps its own counts, so a threshold reached on
-one worker is not shared with the others.</p>
+<p>The counts live in <code>suspicious_request_counts</code>, which is in memory and per process (capped at 10,000 tracked IPs, oldest evicted first), with or without Redis. With several workers, each keeps its own counts, so a threshold reached on one worker is not shared with the others. Only the resulting ban is shared through Redis.</p>
 <hr />
 <h2 id="counting-rate-limit-violations-toward-an-auto-ban">Counting Rate-Limit Violations Toward an Auto-Ban<a class="headerlink" href="#counting-rate-limit-violations-toward-an-auto-ban" title="Permanent link">&para;</a></h2>
-<p>By default, a rate-limit violation is rejected but does not contribute to an auto-ban.
-Set <code>enable_rate_limit_auto_ban=True</code> (default <code>False</code>) to feed active-mode
-(non-passive) rate-limit violations into the same ban engine used for penetration
-detection. Each violation increments the <code>rate_limit</code> category of the counter and runs
-the same threshold logic: <code>threat_ban_config["rate_limit"]</code> first if present, otherwise
-the flat <code>auto_ban_threshold</code> / <code>auto_ban_duration</code> fallback. The ban is recorded with
-reason <code>"rate_limit_exceeded"</code>, so it stays separable from penetration-driven bans in
-telemetry and audit logs. <code>enable_ip_banning</code> must also be <code>True</code> for the ban to apply,
-and passive mode never feeds the counter.</p>
+<p>By default, a rate-limit violation is rejected but does not contribute to an auto-ban. Set <code>enable_rate_limit_auto_ban=True</code> (default <code>False</code>) to feed active-mode (non-passive) rate-limit violations into the same ban engine used for penetration detection. Each violation increments the <code>rate_limit</code> category of the counter and runs the same threshold logic: <code>threat_ban_config["rate_limit"]</code> first if present, otherwise the flat <code>auto_ban_threshold</code> / <code>auto_ban_duration</code> fallback. The flat total sums every category, so rate-limit violations and penetration events add up toward it. The ban reason is <code>rate_limit_exceeded</code> (<code>rate_limit_exceeded:rate_limit</code> when <code>threat_ban_config["rate_limit"]</code> fires), so it stays separable from penetration-driven bans in telemetry. <code>enable_ip_banning</code> must also be <code>True</code> for the ban to apply, and passive mode never feeds the counter.</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="n">config</span> <span class="o">=</span> <span class="n">SecurityConfig</span><span class="p">(</span>
 </span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>    <span class="c1"># Requires enable_ip_banning=True (default)</span>
 </span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>    <span class="n">enable_rate_limit_auto_ban</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
@@ -2722,29 +2701,16 @@ and passive mode never feeds the counter.</p>
 </span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>    <span class="p">},</span>
 </span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="p">)</span>
 </span></code></pre></div>
-<p>Per-path rate limits are configured with <code>endpoint_rate_limits</code>; see
-<a href="../rate-limiter/#per-endpoint-rate-limits">Rate Limiting</a> for the shape, and note that
-every endpoint override still counts a violation as one <code>rate_limit</code> event.</p>
+<p>A violation of the global limit, of an <code>endpoint_rate_limits</code> entry (see <a href="../rate-limiter/#per-endpoint-rate-limits">Rate Limiting</a>), of a <code>@guard_deco.rate_limit(...)</code> route limit or of a geo rate limit counts as one <code>rate_limit</code> event.</p>
 <hr />
 <h2 id="persisting-and-observing-bans">Persisting and Observing Bans<a class="headerlink" href="#persisting-and-observing-bans" title="Permanent link">&para;</a></h2>
-<p>Bans are held in the <code>IPBanManager</code> and shared across instances when Redis is enabled,
-so they survive a restart only when Redis is configured. To persist a ban in an external
-store or alert on it, hook into the ban events the manager emits when an
-<code>agent_handler</code> is configured. <code>IPBanManager.ban_ip</code> sends an <code>ip_banned</code> event carrying
-the IP, the duration in <code>metadata</code>, and the reason; unbanning sends <code>ip_unbanned</code>. Both
-flow through the same telemetry pipeline described in
-<a href="../../configuration/telemetry/">Telemetry</a> and can be muted with <code>muted_event_types</code>.</p>
+<p>Bans are held in the <code>IPBanManager</code> and shared across instances when Redis is enabled, so they survive a restart only when Redis is configured. Without Redis a ban lives in memory and its duration is capped at one hour, so the week-long ban above needs Redis. To persist a ban in an external store or alert on it, hook into the ban events the manager emits when telemetry is enabled (<code>enable_agent</code>, <code>enable_otel</code> or <code>enable_logfire</code>). <code>IPBanManager.ban_ip</code> sends an <code>ip_banned</code> event carrying the IP, the reason, and <code>metadata={"duration": ...}</code>; <code>unban_ip</code> sends <code>ip_unbanned</code> with the reason <code>dynamic_rule_whitelist</code>. Both flow through the same telemetry pipeline described in <a href="../../configuration/telemetry/">Telemetry</a> and can be muted with <code>muted_event_types</code>.</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">config</span> <span class="o">=</span> <span class="n">SecurityConfig</span><span class="p">(</span>
 </span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="n">enable_agent</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
 </span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="n">agent_api_key</span><span class="o">=</span><span class="s2">"your-api-key"</span><span class="p">,</span>
 </span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="p">)</span>
 </span></code></pre></div>
-<p>For a callback fired on every block decision (including ban-enforcement blocks), set
-<code>on_block</code>. It receives the request and a payload dict with <code>check_name</code>, <code>reason</code>,
-<code>trigger_info</code>, <code>client_ip</code>, <code>path</code>, <code>method</code>, and <code>status_code</code>, and is invoked once
-per blocked request in active mode (in passive mode it fires at flag time with
-<code>status_code=None</code>). It is not fired for <code>custom_request</code>/<code>custom_validators</code> checks or
-the HTTPS redirect.</p>
+<p>For a callback fired on every block decision (including ban-enforcement blocks), set <code>on_block</code>. It is called with <code>(request, payload)</code> and can be a sync or an async function. The payload has the keys <code>check_name</code>, <code>reason</code>, <code>trigger_info</code>, <code>passive_mode</code>, <code>client_ip</code>, <code>path</code>, <code>method</code> and <code>status_code</code>. It is invoked once per blocked request in active mode (in passive mode it fires at flag time with <code>status_code=None</code>). It is not fired for <code>custom_request</code>/<code>custom_validators</code> checks, the HTTPS redirect or an adapter's Redis-unavailable response, and an exception raised by the callback is logged and never propagated.</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_block</span><span class="p">(</span><span class="n">request</span><span class="p">,</span> <span class="n">payload</span><span class="p">):</span>
 </span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>    <span class="c1"># payload["client_ip"], payload["reason"], payload["status_code"], ...</span>
 </span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>    <span class="o">...</span>
@@ -2752,8 +2718,7 @@ the HTTPS redirect.</p>
 </span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>
 </span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a><span class="n">config</span> <span class="o">=</span> <span class="n">SecurityConfig</span><span class="p">(</span><span class="n">on_block</span><span class="o">=</span><span class="n">on_block</span><span class="p">)</span>
 </span></code></pre></div>
-<p><code>ban_ip</code> itself accepts a <code>reason</code> argument and reports it as the event reason, so
-manual bans are distinguishable from threshold-driven ones:</p>
+<p><code>ban_ip</code> itself accepts a <code>reason</code> argument (default <code>threshold_exceeded</code>) and reports it as the event reason, so manual bans are distinguishable from threshold-driven ones:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="k">await</span> <span class="n">ip_ban_manager</span><span class="o">.</span><span class="n">ban_ip</span><span class="p">(</span><span class="s2">"192.168.1.1"</span><span class="p">,</span> <span class="mi">3600</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"manual_review"</span><span class="p">)</span>
 </span></code></pre></div>
 <hr />
