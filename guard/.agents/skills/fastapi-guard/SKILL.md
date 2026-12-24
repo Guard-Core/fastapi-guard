@@ -15,7 +15,7 @@ Security middleware for FastAPI: IP filtering, rate limiting, signature-based at
 * IP filtering: `whitelist` (restrictive) and `blacklist` (CIDR/IP); see [the IP filtering reference](references/ip-filtering.md).
 * Rate limiting: `enable_rate_limiting`, `rate_limit`, `rate_limit_window`, `endpoint_rate_limits`; see [the rate limiting reference](references/rate-limiting.md).
 * Per-route rules: compose `SecurityDecorator` decorators (`@guard.rate_limit(...)`, `@guard.ip_filter(...)`, etc.).
-* Decorator visibility shrinks the pipeline: checks that only decorators can trigger (auth, referrer, required headers, custom validators, time window, request size/content type) run only when the middleware can see the registered route config, via `set_decorator_handler` or `app.state.guard_decorator`; see [the route resolution reference](references/route-resolution.md).
+* Decorator visibility shrinks the pipeline: checks that only decorators can trigger (auth, referrer, required headers, custom validators, time window, request size/content type) run only when the middleware can see the registered route config, via `set_decorator_handler` or `app.state.guard_decorator`; see [the route resolution reference](references/route-resolution.md). Without one of the two no per-route rule runs at all, so hand the decorator over in one of them.
 * Strict routing: `route_resolution_strict=True` blocks unresolved routes instead of passing them through; see [the route resolution reference](references/route-resolution.md).
 * Global behavior rules: `global_behavior_rules` apply to every route (e.g. 404 watchers); see [the route resolution reference](references/route-resolution.md).
 * Passive mode: `passive_mode=True` logs but never blocks; see [Passive Mode](#passive-mode).

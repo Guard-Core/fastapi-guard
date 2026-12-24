@@ -26,8 +26,6 @@ share/python-wheels/
 *.egg
 MANIFEST
 
-# Uv
-uv.lock
 .venv/
 
 # Unit test / coverage reports

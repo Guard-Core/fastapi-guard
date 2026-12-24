@@ -1,3 +1,6 @@
+import subprocess
+import sys
+
 import pytest
 
 
@@ -8,27 +11,39 @@ def test_all_exports_importable() -> None:
         assert hasattr(guard, name), f"{name} not found in guard module"
 
 
-def test_all_derives_from_guard_core_exports() -> None:
-    import guard_core
+def test_star_import_gives_every_documented_name() -> None:
+    check = """
+import guard_core
+from guard import *
+import guard
 
-    import guard
+own = {
+    "__version__",
+    "PureASGISecurityMiddleware",
+    "SecurityMiddleware",
+    "guard_websocket",
+    "make_guard_websocket",
+    "WebSocketCloseReason",
+    "WS_CLOSE_REASONS",
+    "WS_CLOSE_IP_BANNED",
+    "WS_CLOSE_IP_NOT_ALLOWED",
+    "WS_CLOSE_RATE_LIMIT_EXCEEDED",
+    "WS_CLOSE_CLIENT_ADDRESS_UNKNOWN",
+    "WS_CLOSE_SECURITY_CHECK_FAILED",
+    "WS_CLOSE_SUSPICIOUS_ACTIVITY",
+}
+assert len(guard.__all__) == len(set(guard.__all__))
+assert own <= set(guard.__all__)
+# The 4.x surface. The version number can't tell: an engine on PYTHONPATH still
+# reports the installed one, and unreleased 5.0.0 is still numbered 4.x.
+if "SyncSecurityConfig" not in guard_core.__all__:
+    assert set(guard.__all__) == own | set(guard_core.__all__)
+"""
+    result = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", check], capture_output=True, text=True
+    )
 
-    assert set(guard.__all__) == {
-        "__version__",
-        "PureASGISecurityMiddleware",
-        "SecurityMiddleware",
-        "guard_websocket",
-        "make_guard_websocket",
-        "WebSocketCloseReason",
-        "WS_CLOSE_REASONS",
-        "WS_CLOSE_IP_BANNED",
-        "WS_CLOSE_IP_NOT_ALLOWED",
-        "WS_CLOSE_RATE_LIMIT_EXCEEDED",
-        "WS_CLOSE_CLIENT_ADDRESS_UNKNOWN",
-        "WS_CLOSE_SECURITY_CHECK_FAILED",
-        "WS_CLOSE_SUSPICIOUS_ACTIVITY",
-        *guard_core.__all__,
-    }
+    assert result.returncode == 0, result.stderr
 
 
 def test_security_middleware_importable() -> None:

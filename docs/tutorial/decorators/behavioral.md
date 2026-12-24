@@ -41,7 +41,7 @@ async def sensitive_endpoint() -> dict[str, str]:
     return {"data": "sensitive information"}
 ```
 
-**Without `app.state.guard_decorator = guard_deco`, the decorators attach to your routes but their rules never fire** — the middleware has no handle on the decorator, so no behavioral evaluation runs. If you hold the `SecurityMiddleware` instance directly rather than using `add_middleware`, the equivalent call is `middleware.set_decorator_handler(guard_deco)`.
+**Without `app.state.guard_decorator = guard_deco` or `middleware.set_decorator_handler(guard_deco)`, the decorators attach to your routes but their rules stay off** - the middleware has no handle on the decorator, so no behavioral evaluation runs. The first form is the one for apps that use `add_middleware`; the second is for code that holds the `SecurityMiddleware` instance directly.
 
 Every decorator example below assumes this wiring is in place.
 
