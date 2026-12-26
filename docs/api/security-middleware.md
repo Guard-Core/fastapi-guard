@@ -238,7 +238,7 @@ NiceGUI's `app.on_startup` takes the handler as an argument; it is not a decorat
 Decorator Visibility Shapes the Pipeline
 ------------------------------------------
 
-guard-core 3.10.0 builds `security_pipeline` from the effective configuration in `_build_security_pipeline()` and skips checks that configuration can never trigger. Six of those checks are driven purely by per-route decorators, and guard-core can only skip them when it can enumerate the registered route configuration through the middleware's `guard_decorator` attribute. `_ensure_initialized()` resolves `self.guard_decorator` from `app.state.guard_decorator` via `adopt_app_state_decorator()` before it calls `initialize()`, and the three startup paths above (`guard_lifespan`, `make_lifespan`, `guard_startup`) resolve it the same way through the same underlying `resolve_app_state_decorator()` helper before they warm or adopt state. When no decorator handler can be found, route configuration is treated as unknown and every route-driven check is kept, so this resolution step can only lose the smaller pipeline, never the protection those checks provide. This is a separate mechanism from behavioral rule firing (see [Behavioral Analysis Decorators](../tutorial/decorators/behavioral.md)), which re-reads `app.state.guard_decorator` on every request rather than once at initialization.
+guard-core 3.10.0 builds `security_pipeline` from the effective configuration in `_build_security_pipeline()` and skips checks that configuration can never trigger. Six of those checks are driven purely by per-route decorators, and guard-core can only skip them when it can enumerate the registered route configuration through the middleware's `guard_decorator` attribute. `_ensure_initialized()` resolves `self.guard_decorator` from `app.state.guard_decorator` via `adopt_app_state_decorator()` before it calls `initialize()`, and the three startup paths above (`guard_lifespan`, `make_lifespan`, `guard_startup`) resolve it the same way through the same underlying `resolve_app_state_decorator()` helper before they warm or adopt state. When no decorator handler can be found, route configuration is treated as unknown and every route-driven check is kept, but without a decorator no per-route rule runs, so the owner has to hand it over on `app.state.guard_decorator` or with `set_decorator_handler()`. This is a separate mechanism from behavioral rule firing (see [Behavioral Analysis Decorators](../tutorial/decorators/behavioral.md)), which re-reads `app.state.guard_decorator` on every request rather than once at initialization.
 
 mark_initialized
 ----------------
@@ -277,6 +277,7 @@ def set_decorator_handler(
     Set the SecurityDecorator instance for decorator support.
 
     This enables route-level security configuration via decorators.
+    Without it, or app.state.guard_decorator, no per-route rule runs.
 
     Args:
         decorator_handler: SecurityDecorator instance or None
@@ -290,6 +291,8 @@ def set_decorator_handler(
         ```
     """
 ```
+
+You may call it at any time, before or after the first request. The per-route rules hold from the next request after the call, and that request also gives the decorator its Redis counters and the agent. `None` takes the per-route rules away that an earlier call set, and the global rules of `SecurityConfig` still hold. The call changes only the process it runs in, so with several workers or servers each process has to make it. It changes this app only, also when several apps share one config. If the app also names a different decorator on `app.state.guard_decorator`, the rules of both hold, and on a page with rules on both the ones on `app.state` hold and the log names the page.
 
 ___
 

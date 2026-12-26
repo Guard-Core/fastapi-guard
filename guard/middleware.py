@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Request, Response
@@ -32,6 +33,12 @@ from starlette.responses import Response as StarletteResponse
 from starlette.routing import Match, get_route_path
 from starlette.types import ASGIApp
 
+from guard._decorator_adoption import (
+    BothDecoratorsResolver,
+    GuardAsBuilt,
+    GuardStart,
+    adopt_app_state_decorator,
+)
 from guard.adapters import (
     StarletteGuardRequest,
     StarletteResponseFactory,
@@ -116,7 +123,10 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             guard_decorator=self.guard_decorator,
         )
         self.route_resolver = RouteConfigResolver(routing_context)
+        # The setter's decorator, while the resolver asks that one and no other.
+        self._given_alone: BaseSecurityDecorator | None = None
 
+        self._start = GuardStart()
         self._build_event_dependent_contexts()
 
         self._initialized = False
@@ -129,7 +139,11 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         return self._initialized
 
     def mark_initialized(self) -> None:
-        self._initialized = True
+        self._start.started = True
+        self._start.redis_at_start = (
+            self.redis_handler is not None and self.redis_handler._redis is not None
+        )
+        self._initialized = self._start.decorator is self.guard_decorator
 
     def _warn_if_eager_init_not_honored(self) -> None:
         if self.config.lazy_init:
@@ -148,25 +162,31 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         async with self._init_lock:
             if self._is_initialized():
                 return
+            if not self._start.started:
+                self._ask_the_given_decorator_only()
+                await self._start_whole(request)
+            if not self._initialized:
+                await self._start_late_decorator()
 
-            from guard._decorator_adoption import adopt_app_state_decorator
-            from guard._middleware_state import (
-                MiddlewareState,
-                get_state,
-                register_state,
-            )
+    async def _start_whole(self, request: Request | None) -> None:
+        from guard._middleware_state import (
+            MiddlewareState,
+            get_state,
+            register_state,
+        )
 
-            self.guard_decorator = adopt_app_state_decorator(
-                self.guard_decorator, request
-            )
-            warm = get_state(self.config, self.guard_decorator)
-            if warm is not None:
-                self._adopt_warm_state(warm)
-                self._initialized = True
-                return
+        self.guard_decorator = adopt_app_state_decorator(self.guard_decorator, request)
+        warm = get_state(self.config, self.guard_decorator)
+        if warm is not None:
+            self._adopt_warm_state(warm)
+            self.mark_initialized()
+            return
 
-            self._warn_if_eager_init_not_honored()
-            await self.initialize()
+        self._warn_if_eager_init_not_honored()
+        await self.initialize()
+        # After a set_decorator_handler() during the start this state is partly
+        # the old decorator's, so no other guard may adopt it.
+        if self._start.decorator is self.guard_decorator:
             register_state(
                 self.config,
                 self.guard_decorator,
@@ -183,9 +203,30 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                     agent_handler=self.agent_handler,
                 ),
             )
-            self._initialized = True
+        self.mark_initialized()
+
+    async def _start_late_decorator(self) -> None:
+        decorator = self.guard_decorator
+        if decorator is not None:
+            tracker = self.handler_initializer.behavior_tracker
+            if tracker is not None:
+                decorator.behavior_tracker = tracker
+            if self._start.redis_at_start:
+                await decorator.initialize_behavior_tracking(self.redis_handler)
+            if self.agent_handler is not None:
+                await decorator.initialize_agent(self.agent_handler)
+        self._mark_started(decorator)
+        self._initialized = decorator is self.guard_decorator
+        if self._initialized:
+            self._ask_the_given_decorator_only()
+
+    def _mark_started(self, decorator: BaseSecurityDecorator | None) -> None:
+        self._start.decorator = decorator
+        if self._start.first_tracker is None:
+            self._start.first_tracker = getattr(decorator, "behavior_tracker", None)
 
     def _adopt_warm_state(self, state: "MiddlewareState") -> None:
+        self._mark_started(self.guard_decorator)
         self.security_pipeline = cast(SecurityCheckPipeline, state.security_pipeline)
         self.event_bus = cast(SecurityEventBus, state.event_bus)
         self.metrics_collector = cast(MetricsCollector, state.metrics_collector)
@@ -234,7 +275,8 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             logger=self.logger,
             event_bus=self.event_bus,
             guard_decorator=self.guard_decorator,
-            behavior_tracker=self.handler_initializer.behavior_tracker,
+            behavior_tracker=self.handler_initializer.behavior_tracker
+            or self._start.first_tracker,
         )
         self.behavioral_processor = BehavioralProcessor(behavioral_context)
 
@@ -262,7 +304,19 @@ class SecurityMiddleware(BaseHTTPMiddleware):
     def _build_security_pipeline(self) -> None:
         from guard_core.core.checks import DEFAULT_CHECK_CLASSES, build_default_pipeline
 
-        pipeline = build_default_pipeline(self)
+        previous = self.security_pipeline
+        if previous is not None:
+            # The old checks ask another object, which holds the newest values.
+            asked = previous.checks[0].middleware
+            self.suspicious_request_counts = asked.suspicious_request_counts
+            self.last_cloud_ip_refresh = asked.last_cloud_ip_refresh
+        # Not the guard itself: a later call on it must not change a pipeline that
+        # another guard of this config took over. Without a decorator guard-core
+        # leaves no check out.
+        both = isinstance(self.route_resolver, BothDecoratorsResolver)
+        pipeline = build_default_pipeline(
+            GuardAsBuilt(self, None if both else self.guard_decorator)
+        )
         self.security_pipeline = pipeline
         self.logger.info(
             f"Security pipeline initialized with {len(pipeline)} checks: "
@@ -307,6 +361,38 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         self, decorator_handler: BaseSecurityDecorator | None
     ) -> None:
         self.guard_decorator = decorator_handler
+        # Requests under way may still need the rules of app.state's decorator.
+        self._route_through(BothDecoratorsResolver)
+        self._initialized = False
+
+    def _route_through(self, resolver: type[RouteConfigResolver]) -> None:
+        # A new object each time: other guards of this config still read the old one.
+        context = RoutingContext(
+            config=self.config,
+            logger=self.logger,
+            guard_decorator=self.guard_decorator,
+        )
+        self.route_resolver = resolver(context)
+        plain = resolver is RouteConfigResolver
+        self._given_alone = self.guard_decorator if plain else None
+        self._build_event_dependent_contexts()
+        self._build_security_pipeline()
+
+    def _ask_the_given_decorator_only(self) -> None:
+        if isinstance(self.route_resolver, BothDecoratorsResolver):
+            self._route_through(RouteConfigResolver)
+
+    def _ask_both_decorators(self, on_state: BaseSecurityDecorator) -> None:
+        given = cast(BaseSecurityDecorator, self._given_alone)
+        self._route_through(BothDecoratorsResolver)
+        pages = on_state._route_configs.keys() & given._route_configs.keys()
+        if pages:
+            self.logger.warning(
+                "These pages have rules on app.state.guard_decorator and on the "
+                "SecurityDecorator given to set_decorator_handler(). The rules on "
+                "app.state hold, the others are off: %s",
+                ", ".join(sorted(pages)),
+            )
 
     async def _check_time_window(self, time_restrictions: dict[str, str]) -> bool:
         result: bool = await self.validator.check_time_window(time_restrictions)
@@ -444,13 +530,34 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             or route
         )
 
+    def _candidate_match(self, candidate: Any, scope: Any) -> tuple[Match, Any]:
+        # FastAPI 0.168.5 hands out an included route without matches(): the route
+        # itself and its compiled path, include prefix and all.
+        methods = candidate.original_route.methods
+        path_regex = candidate.compiled_path[0]
+        if scope["type"] != "http" or not path_regex.match(get_route_path(scope)):
+            return Match.NONE, {}
+        if methods and scope["method"] not in methods:
+            return Match.PARTIAL, {}
+        return Match.FULL, {}
+
     def _route_match(self, route: Any, scope: Any) -> tuple[Match, Any]:
         matches = getattr(route, "matches", None)
         if matches is None:
-            return Match.NONE, {}
+            matches = partial(self._candidate_match, route)
         try:
             match, child = matches(scope)
-        except Exception:
+        except Exception as exc:
+            # A raising matches() leaves the route unmatched; silently
+            # swallowing it turns every decorator on that route off with no
+            # diagnostic. The exception type and the route
+            # type name carry no request data, so this stays GDPR-safe.
+            self.logger.warning(
+                "route.matches raised %s while matching %s; the route is "
+                "treated as unmatched and its decorators will not apply",
+                type(exc).__name__,
+                type(route).__name__,
+            )
             return Match.NONE, {}
         return match, child
 
@@ -473,15 +580,18 @@ class SecurityMiddleware(BaseHTTPMiddleware):
     def _populate_guard_state(
         self, guard_request: StarletteGuardRequest, request: Request
     ) -> None:
-        app_obj = request.scope.get("app")
-        if app_obj and hasattr(app_obj, "state"):
-            app_decorator = getattr(app_obj.state, "guard_decorator", None)
-            if app_decorator:
-                guard_request.state.guard_decorator = app_decorator
+        state = guard_request.state
+        app_state = getattr(request.scope.get("app"), "state", None)
+        app_decorator = getattr(app_state, "guard_decorator", None)
+        if app_decorator:
+            state.guard_decorator = app_decorator
+            given = self._given_alone
+            if given is not None and given is not app_decorator:
+                self._ask_both_decorators(app_decorator)
 
         route = self._resolve_route(request)
         if not route:
-            guard_request.state.guard_route_unresolved = True
+            state.guard_route_unresolved = True
             return
 
         ep = getattr(route, "endpoint", None)
@@ -489,9 +599,9 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             return
 
         if hasattr(ep, "_guard_route_id"):
-            guard_request.state.guard_route_id = ep._guard_route_id
+            state.guard_route_id = ep._guard_route_id
         if hasattr(ep, "__module__") and hasattr(ep, "__qualname__"):
-            guard_request.state.guard_endpoint_id = f"{ep.__module__}.{ep.__qualname__}"
+            state.guard_endpoint_id = f"{ep.__module__}.{ep.__qualname__}"
 
     def _build_preflight_starlette_response(
         self, request_headers: Any
@@ -686,8 +796,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         await self.rate_limit_handler.reset()
 
     async def initialize(self) -> None:
-        self._build_security_pipeline()
-
+        self._mark_started(self.guard_decorator)
         self.handler_initializer.guard_decorator = self.guard_decorator
 
         await self.handler_initializer.initialize_redis_handlers()
@@ -701,6 +810,9 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             )
             self.metrics_collector = self.handler_initializer.build_metrics_collector()
             self._build_event_dependent_contexts()
+
+        # Last: the checks keep what the guard holds now.
+        self._build_security_pipeline()
 
     def get_initialization_status(self) -> dict[str, Any]:
         status = self.handler_initializer.get_initialization_status()

@@ -6,8 +6,9 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from fastapi import FastAPI, Request, Response, status
+from fastapi import APIRouter, FastAPI, Request, Response, status
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from guard_core.detection_result import DetectionResult
 from guard_core.exceptions import GuardRedisError
 from guard_core.handlers.cloud_handler import cloud_handler
@@ -21,9 +22,10 @@ from httpx import AsyncClient
 from httpx._transports.asgi import ASGITransport
 from redis.exceptions import RedisError
 from starlette.applications import Starlette
-from starlette.routing import Match
+from starlette.routing import Match, compile_path
 from starlette.testclient import TestClient
 
+from guard import SecurityDecorator
 from guard.adapters import StarletteGuardRequest, StarletteGuardResponse
 from guard.middleware import SecurityMiddleware
 
@@ -2299,19 +2301,91 @@ async def test_resolve_route_matches_prefixed_included_router_route() -> None:
     assert route.endpoint is reconnect
 
 
-async def test_route_match_handles_missing_and_raising_matches() -> None:
+@pytest.mark.parametrize(
+    ("make_route", "error"),
+    [
+        (lambda: object(), "AttributeError"),
+        (lambda: Mock(matches=Mock(side_effect=RuntimeError("boom"))), "RuntimeError"),
+    ],
+    ids=["without-matches", "raising-matches"],
+)
+async def test_an_unreadable_route_is_reported_and_left_unmatched(
+    make_route: Any, error: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    middleware = SecurityMiddleware(FastAPI(), config=SecurityConfig())
+
+    with caplog.at_level("WARNING"):
+        assert middleware._route_match(make_route(), {}) == (Match.NONE, {})
+
+    # The decorators of that route are off, and the operator needs to know.
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if "route.matches raised" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert error in warnings[0]
+    # The exception message and the request scope stay out of the log.
+    assert "boom" not in warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ({"type": "http", "method": "GET", "path": "/api/items/1"}, Match.FULL),
+        ({"type": "http", "method": "POST", "path": "/api/items/1"}, Match.PARTIAL),
+        ({"type": "http", "method": "GET", "path": "/items/1"}, Match.NONE),
+        ({"type": "websocket", "path": "/api/items/1"}, Match.NONE),
+    ],
+    ids=["same-method", "other-method", "path-without-the-prefix", "websocket"],
+)
+async def test_route_match_reads_a_candidate_without_matches(
+    scope: dict[str, Any], expected: Match
+) -> None:
+    middleware = SecurityMiddleware(FastAPI(), config=SecurityConfig())
+    candidate = SimpleNamespace(
+        original_route=APIRoute("/items/{item_id}", Mock(__name__="item")),
+        compiled_path=compile_path("/api/items/{item_id}"),
+    )
+
+    assert middleware._route_match(candidate, scope) == (expected, {})
+
+
+@pytest.mark.parametrize("prefixes", [(), ("/in",), ("/in", "/out")], ids=len)
+@pytest.mark.parametrize(
+    ("rule", "arguments", "refusal"),
+    [
+        ("require_auth", {"type": "bearer"}, 401),
+        ("api_key_auth", {"header_name": "X-API-Key"}, 400),
+        ("require_ip", {"whitelist": ["198.51.100.1"]}, 403),
+        ("block_user_agents", {"patterns": ["python-httpx"]}, 403),
+        ("rate_limit", {"requests": 1, "window": 60}, 429),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+async def test_a_route_rule_holds_on_the_app_and_in_included_routers(
+    prefixes: tuple[str, ...], rule: str, arguments: dict[str, Any], refusal: int
+) -> None:
+    config = SecurityConfig(enable_redis=False)
+    decorator = SecurityDecorator(config)
     app = FastAPI()
-    middleware = SecurityMiddleware(app, config=SecurityConfig())
+    app.state.guard_decorator = decorator
+    app.add_middleware(SecurityMiddleware, config=config)
+    parents: list[Any] = [*(APIRouter() for _ in prefixes), app]
 
-    class _NoMatches:
-        pass
+    async def page() -> dict[str, bool]:
+        return {"ok": True}
 
-    class _RaisingMatches:
-        def matches(self, scope: Any) -> Any:
-            raise RuntimeError("boom")
+    parents[0].get("/page")(getattr(decorator, rule)(**arguments)(page))
+    for router, prefix, parent in zip(parents, prefixes, parents[1:], strict=False):
+        parent.include_router(router, prefix=prefix)
 
-    assert middleware._route_match(_NoMatches(), {}) == (Match.NONE, {})
-    assert middleware._route_match(_RaisingMatches(), {}) == (Match.NONE, {})
+    url = "".join(reversed(prefixes)) + "/page"
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        await client.get(url)
+        assert (await client.get(url)).status_code == refusal
 
 
 async def test_match_route_stops_on_self_nesting_router() -> None:
