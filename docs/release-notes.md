@@ -10,13 +10,15 @@ Release Notes
 
 ___
 
-v8.1.3 (2026-12-23)
+v8.1.3 (2026-12-26)
 -------------------
 
 The decorator setter release: `set_decorator_handler()` switches the per-route rules on (v8.1.3)
 ------------------------------------------------------------------------------------------------
 
 - **Security** - **`set_decorator_handler()` now puts the per-route rules in force.** From 4.2.0 to 8.1.2, an app that handed over its `SecurityDecorator` only with `middleware.set_decorator_handler(...)` ran without any of its per-route rules. A page behind `require_auth()` or `api_key_auth()` answered 200 to everybody, and nothing in the log said so. The global rules of `SecurityConfig` still held, and apps that only set `app.state.guard_decorator` were not affected. The per-route rules now hold from the next request after the call. That is true before and after the first request, with `guard_lifespan`, and with several apps on one config. If an app does both, with two different decorators, the rules of both hold now. On a page with rules on both, the ones on `app.state` hold and the log names the page. The decorator also gets its Redis counters and the agent. Upgrading is enough. If you can't upgrade yet, set `app.state.guard_decorator = guard_deco` before the first request.
+
+- **Security** - **Per-route rules hold behind `include_router` with FastAPI 0.168.5.** That FastAPI release (2026-12-25) hands out the routes of an included router in a new form, which fastapi-guard up to 8.1.2 took for "no match". Every rule set with a decorator (login, API key, IP list, user agent, rate limit and all others) was left out for the path operations (`@router.get` and its siblings) of a router added with `include_router(...)`; with `route_resolution_strict=True` they answered 500. Not affected: routes on the app itself, mounted apps, plain `add_route` pages, routers with a `route_class` of their own, the global settings of `SecurityConfig`, and FastAPI 0.168.4 or older. A route the adapter cannot read is now reported in the log.
 
 - **Fixed** - `guard.__all__` is now a written list. It used to copy every name from `guard_core.__all__`, so `from guard import *` would fail as soon as guard-core exported a name that this release doesn't import.
 

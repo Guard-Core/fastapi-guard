@@ -1,6 +1,7 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import Request, Response
@@ -529,13 +530,34 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             or route
         )
 
+    def _candidate_match(self, candidate: Any, scope: Any) -> tuple[Match, Any]:
+        # FastAPI 0.168.5 hands out an included route without matches(): the route
+        # itself and its compiled path, include prefix and all.
+        methods = candidate.original_route.methods
+        path_regex = candidate.compiled_path[0]
+        if scope["type"] != "http" or not path_regex.match(get_route_path(scope)):
+            return Match.NONE, {}
+        if methods and scope["method"] not in methods:
+            return Match.PARTIAL, {}
+        return Match.FULL, {}
+
     def _route_match(self, route: Any, scope: Any) -> tuple[Match, Any]:
         matches = getattr(route, "matches", None)
         if matches is None:
-            return Match.NONE, {}
+            matches = partial(self._candidate_match, route)
         try:
             match, child = matches(scope)
-        except Exception:
+        except Exception as exc:
+            # A raising matches() leaves the route unmatched; silently
+            # swallowing it turns every decorator on that route off with no
+            # diagnostic. The exception type and the route
+            # type name carry no request data, so this stays GDPR-safe.
+            self.logger.warning(
+                "route.matches raised %s while matching %s; the route is "
+                "treated as unmatched and its decorators will not apply",
+                type(exc).__name__,
+                type(route).__name__,
+            )
             return Match.NONE, {}
         return match, child
 
